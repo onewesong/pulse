@@ -352,13 +352,10 @@ fn cpu_percent_from_previous(
     if system_delta == 0 {
         return None;
     }
-    let online_cpus = stats
-        .cpu_stats
-        .as_ref()?
-        .online_cpus
-        .map(u64::from)
-        .unwrap_or(1);
-    Some(cpu_delta as f64 / system_delta as f64 * online_cpus as f64 * 100.0)
+    // Podman omits `precpu_stats.system_cpu_usage`. Unlike Docker's formula,
+    // its system counter is already normalized across online CPUs, so applying
+    // the online CPU multiplier here would over-report by the host core count.
+    Some(cpu_delta as f64 / system_delta as f64 * 100.0)
 }
 
 fn cpu_counters_from_stats(stats: &ContainerStatsResponse) -> Option<CpuCounters> {
@@ -608,7 +605,7 @@ mod tests {
 
         assert_eq!(
             sample_from_stats_with_counters("id", 1, &stats, &mut counters).cpu_percent,
-            Some(40.0)
+            Some(20.0)
         );
     }
 }
