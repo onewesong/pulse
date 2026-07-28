@@ -3,6 +3,7 @@
 .data
 target
 dist
+rust-toolchain.toml
 scripts
 packaging
 config
@@ -11,4 +12,3 @@ config
 *.db-wal
 README*.md
 LICENSE
-

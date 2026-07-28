@@ -1,12 +1,20 @@
-FROM rust:1.97-slim-bookworm AS builder
+FROM lukemathwalker/cargo-chef:0.1.77-rust-1.97.1-slim-bookworm AS chef
 
 WORKDIR /src
 
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-COPY migrations ./migrations
-COPY templates ./templates
-COPY web ./web
+FROM chef AS planner
+
+COPY . .
+
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+
+COPY --from=planner /src/recipe.json recipe.json
+
+RUN cargo chef cook --release --locked --recipe-path recipe.json
+
+COPY . .
 
 RUN cargo build --release --locked
 

@@ -25,17 +25,20 @@ assert_contains() {
 
 create_release_fixture() {
     local release_dir="$1"
-    local package="pulse-v0.1.2-x86_64-unknown-linux-musl"
-    mkdir -p "${release_dir}/${package}/config" "${release_dir}/${package}/packaging"
-    cp "${PROJECT_ROOT}/config/pulse.toml" "${release_dir}/${package}/config/"
-    cp "${PROJECT_ROOT}/packaging/pulse.service" "${release_dir}/${package}/packaging/"
-    cp "${PROJECT_ROOT}/packaging/pulse-user.service" "${release_dir}/${package}/packaging/"
-    cp "${PROJECT_ROOT}/LICENSE" "${release_dir}/${package}/"
-    printf '#!/usr/bin/env bash\nprintf "pulse 0.1.2\\n"\n' >"${release_dir}/${package}/pulse"
-    chmod 755 "${release_dir}/${package}/pulse"
-    tar -C "${release_dir}" -czf "${release_dir}/pulse-x86_64-unknown-linux-musl.tar.gz" "${package}"
-    rm -rf "${release_dir:?}/${package}"
-    (cd "${release_dir}" && sha256sum pulse-x86_64-unknown-linux-musl.tar.gz >SHA256SUMS)
+    local target package
+    for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        package="pulse-v0.1.2-${target}"
+        mkdir -p "${release_dir}/${package}/config" "${release_dir}/${package}/packaging"
+        cp "${PROJECT_ROOT}/config/pulse.toml" "${release_dir}/${package}/config/"
+        cp "${PROJECT_ROOT}/packaging/pulse.service" "${release_dir}/${package}/packaging/"
+        cp "${PROJECT_ROOT}/packaging/pulse-user.service" "${release_dir}/${package}/packaging/"
+        cp "${PROJECT_ROOT}/LICENSE" "${release_dir}/${package}/"
+        printf '#!/usr/bin/env bash\nprintf "pulse 0.1.2\\n"\n' >"${release_dir}/${package}/pulse"
+        chmod 755 "${release_dir}/${package}/pulse"
+        tar -C "${release_dir}" -czf "${release_dir}/pulse-${target}.tar.gz" "${package}"
+        rm -rf "${release_dir:?}/${package}"
+    done
+    (cd "${release_dir}" && sha256sum pulse-*-unknown-linux-musl.tar.gz >SHA256SUMS)
 }
 
 create_mock_commands() {
@@ -165,9 +168,12 @@ fi
 assert_contains "${TEST_ROOT}/checksum.log" "SHA-256 校验失败"
 mv "${RELEASE_DIR}/tampered.tar.gz" "${RELEASE_DIR}/pulse-x86_64-unknown-linux-musl.tar.gz"
 
-if run_installer MOCK_UNAME_M=aarch64 >"${TEST_ROOT}/architecture.log" 2>&1; then
+run_installer MOCK_UNAME_M=aarch64 >"${TEST_ROOT}/arm64-install.log"
+assert_contains "${TEST_ROOT}/arm64-install.log" "SHA-256 校验通过"
+
+if run_installer MOCK_UNAME_M=riscv64 >"${TEST_ROOT}/architecture.log" 2>&1; then
     fail "不支持的架构未被拒绝"
 fi
-assert_contains "${TEST_ROOT}/architecture.log" "当前仅支持 x86_64"
+assert_contains "${TEST_ROOT}/architecture.log" "当前仅支持 x86_64 和 arm64"
 
 printf '安装脚本测试通过\n'

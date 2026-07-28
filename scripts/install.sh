@@ -3,7 +3,13 @@ set -Eeuo pipefail
 
 readonly REPOSITORY="${PULSE_REPOSITORY:-onewesong/pulse}"
 readonly REQUESTED_VERSION="${VERSION:-latest}"
-readonly TARGET="x86_64-unknown-linux-musl"
+MACHINE_ARCH="$(uname -m)"
+case "${MACHINE_ARCH}" in
+    x86_64 | amd64) TARGET="x86_64-unknown-linux-musl" ;;
+    aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    *) TARGET="" ;;
+esac
+readonly MACHINE_ARCH TARGET
 readonly ARCHIVE_NAME="pulse-${TARGET}.tar.gz"
 readonly INSTALL_ROOT="${PULSE_INSTALL_ROOT:-}"
 readonly REQUESTED_RUNTIME="${PULSE_CONTAINER_RUNTIME:-auto}"
@@ -47,10 +53,7 @@ check_environment() {
     [[ "$(id -u)" == "0" ]] || die "请以 root 运行，例如：curl ... | sudo bash"
     [[ "$(uname -s)" == "Linux" ]] || die "当前仅支持 Linux"
 
-    case "$(uname -m)" in
-        x86_64 | amd64) ;;
-        *) die "当前仅支持 x86_64，检测到架构：$(uname -m)" ;;
-    esac
+    [[ -n "${TARGET}" ]] || die "当前仅支持 x86_64 和 arm64，检测到架构：${MACHINE_ARCH}"
 
     for command_name in curl tar sha256sum awk install find systemctl journalctl useradd usermod getent id chown mktemp mkdir rm; do
         require_command "${command_name}"

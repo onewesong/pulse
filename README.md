@@ -7,7 +7,7 @@
 [![CI](https://github.com/onewesong/pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/onewesong/pulse/actions/workflows/ci.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/onewesong/pulse?style=flat-square&color=orange)](https://github.com/onewesong/pulse/releases/latest)
 [![Docker Image](https://img.shields.io/badge/ghcr.io-onewesong%2Fpulse-blue?style=flat-square&logo=docker&logoColor=white)](https://github.com/onewesong/pulse/pkgs/container/pulse)
-[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-2496ED?style=flat-square&logo=linux&logoColor=white)](https://github.com/onewesong/pulse/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64-2496ED?style=flat-square&logo=linux&logoColor=white)](https://github.com/onewesong/pulse/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/github/license/onewesong/pulse?style=flat-square&color=brightgreen)](LICENSE)
 
@@ -143,7 +143,7 @@ systemctl --user enable --now pulse.service
 
 ## 一键安装
 
-一键安装要求 Linux x86_64、systemd，以及已运行的 Docker Engine 或 rootful Podman Socket。脚本会下载最新稳定 Release、验证 SHA-256、创建 `pulse` 系统用户，并启用服务：
+一键安装要求 Linux amd64 或 arm64、systemd，以及已运行的 Docker Engine 或 rootful Podman Socket。脚本会下载当前架构对应的最新稳定 Release、验证 SHA-256、创建 `pulse` 系统用户，并启用服务：
 
 ```bash
 curl -fsSL https://github.com/onewesong/pulse/releases/latest/download/install.sh | sudo bash
@@ -185,7 +185,7 @@ sudo systemctl enable --now pulse
 
 ## 发布版本
 
-推送与 `Cargo.toml` 版本一致的 `v*` 标签后，GitHub Actions 会自动执行格式检查、测试和 Clippy，构建不依赖宿主机 glibc 的 Linux x86_64 musl 静态包、发布多架构 GHCR 镜像，并创建带 SHA-256 校验文件的 GitHub Release。
+推送与 `Cargo.toml` 版本一致的 `v*` 标签后，GitHub Actions 会并行执行质量检查，并在原生 amd64、arm64 Runner 上各构建一次不依赖宿主机 glibc 的 musl 静态二进制。GitHub Release 安装包与多架构 GHCR 镜像会复用这两个二进制，并附带 SHA-256 校验文件。
 
 ```bash
 # 自动同步 Cargo.toml 与 Cargo.lock 的版本（要求工作区干净）
