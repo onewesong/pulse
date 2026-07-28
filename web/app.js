@@ -21,8 +21,17 @@ function setStatus(ok,text){$("status-dot").className=`status-dot ${ok?"ok":"err
 function renderSummary(){const running=app.containers.filter(item=>item.state==="running");const cpu=running.reduce((sum,item)=>sum+(item.cpu_percent||0),0);const memory=running.reduce((sum,item)=>sum+(item.memory_working_set_bytes||0),0);$("cpu-total").textContent=fmtPct(cpu);$("memory-total").textContent=fmtBytes(memory)}
 function renderRows(){
   const query=$("search-input").value.trim().toLowerCase();const rows=app.containers.filter(item=>`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query));
-  $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="7" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
+  $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value" title="${esc(item.status)}">${esc(fmtRuntime(item))}</td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
   document.querySelectorAll("#container-rows tr[data-id]").forEach(row=>row.addEventListener("click",()=>navigate(`/containers/${row.dataset.id}`)));
+}
+function fmtRuntime(item){
+  if(item.state!=="running")return "—";
+  const uptime=item.status.match(/\bup\s+(.+?)(?:\s+\(|$)/i)?.[1]?.trim();if(!uptime)return "运行中";
+  const exact=uptime.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?$/i);if(exact){const units={second:"秒",minute:"分钟",hour:"小时",day:"天",week:"周",month:"个月",year:"年"};return `${exact[1]} ${units[exact[2].toLowerCase()]}`}
+  if(/^less than a second$/i.test(uptime))return "不足 1 秒";
+  if(/^about an? hour$/i.test(uptime))return "约 1 小时";
+  if(/^about a minute$/i.test(uptime))return "约 1 分钟";
+  return uptime;
 }
 
 function navigate(path){history.pushState({},"",path);route()}
