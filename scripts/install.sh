@@ -6,7 +6,8 @@ readonly REQUESTED_VERSION="${VERSION:-latest}"
 readonly TARGET="x86_64-unknown-linux-musl"
 readonly ARCHIVE_NAME="pulse-${TARGET}.tar.gz"
 readonly INSTALL_ROOT="${PULSE_INSTALL_ROOT:-}"
-readonly DOCKER_SOCKET="${PULSE_DOCKER_SOCKET:-/var/run/docker.sock}"
+readonly REQUESTED_RUNTIME="${PULSE_CONTAINER_RUNTIME:-auto}"
+readonly REQUESTED_SOCKET="${PULSE_RUNTIME_SOCKET:-${PULSE_DOCKER_SOCKET:-}}"
 readonly PULSE_USER="pulse"
 readonly DOCKER_GROUP="docker"
 readonly BINARY_PATH="${INSTALL_ROOT}/usr/local/bin/pulse"
@@ -14,8 +15,12 @@ readonly CONFIG_DIR="${INSTALL_ROOT}/etc/pulse"
 readonly CONFIG_PATH="${CONFIG_DIR}/config.toml"
 readonly SERVICE_PATH="${INSTALL_ROOT}/etc/systemd/system/pulse.service"
 readonly DATA_DIR="${INSTALL_ROOT}/var/lib/pulse"
+readonly SERVICE_DROPIN_DIR="${INSTALL_ROOT}/etc/systemd/system/pulse.service.d"
+readonly PODMAN_SOCKET_DROPIN_DIR="${INSTALL_ROOT}/etc/systemd/system/podman.socket.d"
 
 TEMP_DIR=""
+RUNTIME_KIND=""
+RUNTIME_SOCKET=""
 
 log() {
     printf '[pulse] %s\n' "$*"
@@ -50,10 +55,44 @@ check_environment() {
     for command_name in curl tar sha256sum awk install find systemctl journalctl useradd usermod getent id chown mktemp mkdir rm; do
         require_command "${command_name}"
     done
-    require_command docker
+    case "${REQUESTED_RUNTIME}" in
+        auto | docker | podman) ;;
+        *) die "PULSE_CONTAINER_RUNTIME 必须是 auto、docker 或 podman" ;;
+    esac
 
-    [[ -S "${DOCKER_SOCKET}" ]] || die "未找到 Docker Socket：${DOCKER_SOCKET}"
-    getent group "${DOCKER_GROUP}" >/dev/null 2>&1 || die "未找到 docker 用户组，请先安装并启动 Docker Engine"
+    if [[ "${REQUESTED_RUNTIME}" == "auto" ]]; then
+        if [[ -n "${REQUESTED_SOCKET}" ]]; then
+            if [[ "${REQUESTED_SOCKET}" == *podman* ]]; then
+                RUNTIME_KIND="podman"
+            else
+                RUNTIME_KIND="docker"
+            fi
+        elif [[ -S /var/run/docker.sock ]]; then
+            RUNTIME_KIND="docker"
+        elif [[ -S /run/podman/podman.sock ]]; then
+            RUNTIME_KIND="podman"
+        else
+            die "未找到 Docker 或 rootful Podman Socket"
+        fi
+    else
+        RUNTIME_KIND="${REQUESTED_RUNTIME}"
+    fi
+
+    if [[ -n "${REQUESTED_SOCKET}" ]]; then
+        RUNTIME_SOCKET="${REQUESTED_SOCKET}"
+    elif [[ "${RUNTIME_KIND}" == "podman" ]]; then
+        RUNTIME_SOCKET="/run/podman/podman.sock"
+    else
+        RUNTIME_SOCKET="/var/run/docker.sock"
+    fi
+    [[ "${RUNTIME_SOCKET}" != *[[:space:]]* ]] || die "运行时 Socket 路径不能包含空白字符"
+    [[ -S "${RUNTIME_SOCKET}" ]] || die "未找到容器运行时 Socket：${RUNTIME_SOCKET}"
+
+    if [[ "${RUNTIME_KIND}" == "docker" ]]; then
+        getent group "${DOCKER_GROUP}" >/dev/null 2>&1 || die "未找到 docker 用户组，请先安装并启动 Docker Engine"
+    elif [[ "${RUNTIME_SOCKET}" == /run/user/* ]]; then
+        die "rootless Podman 请使用发布包中的 pulse-user.service，以 Podman 所属用户运行"
+    fi
 }
 
 release_base_url() {
@@ -112,7 +151,7 @@ extract_package() {
     PACKAGE_DIR="$(find "${extract_dir}" -mindepth 1 -maxdepth 1 -type d -name 'pulse-*' -print -quit)"
     [[ -n "${PACKAGE_DIR}" ]] || die "发布包目录结构无效"
 
-    for required_file in pulse config/pulse.toml packaging/pulse.service; do
+    for required_file in pulse config/pulse.toml packaging/pulse.service packaging/pulse-user.service; do
         [[ -f "${PACKAGE_DIR}/${required_file}" ]] || die "发布包缺少文件：${required_file}"
     done
 }
@@ -125,13 +164,32 @@ ensure_service_user() {
         log "创建 ${PULSE_USER} 系统用户"
         useradd --system --home-dir /var/lib/pulse --shell "${nologin_shell}" "${PULSE_USER}"
     fi
-    usermod --append --groups "${DOCKER_GROUP}" "${PULSE_USER}"
+    if [[ "${RUNTIME_KIND}" == "docker" ]]; then
+        usermod --append --groups "${DOCKER_GROUP}" "${PULSE_USER}"
+    fi
+}
+
+install_runtime_dropins() {
+    install -d -m755 "${SERVICE_DROPIN_DIR}"
+    if [[ "${RUNTIME_KIND}" == "docker" ]]; then
+        rm -f "${PODMAN_SOCKET_DROPIN_DIR}/pulse.conf"
+        printf '[Unit]\nAfter=docker.service\nWants=docker.service\n\n[Service]\nEnvironment=PULSE_DOCKER__SOCKET=%s\nSupplementaryGroups=docker\n' \
+            "${RUNTIME_SOCKET}" >"${SERVICE_DROPIN_DIR}/runtime.conf"
+    else
+        printf '[Unit]\nAfter=podman.socket\nWants=podman.socket\n\n[Service]\nEnvironment=PULSE_DOCKER__SOCKET=%s\n' \
+            "${RUNTIME_SOCKET}" >"${SERVICE_DROPIN_DIR}/runtime.conf"
+        install -d -m755 "${PODMAN_SOCKET_DROPIN_DIR}"
+        printf '[Socket]\nSocketGroup=pulse\nSocketMode=0660\n' \
+            >"${PODMAN_SOCKET_DROPIN_DIR}/pulse.conf"
+    fi
 }
 
 install_files() {
     log "安装 Pulse 文件"
     install -Dm755 "${PACKAGE_DIR}/pulse" "${BINARY_PATH}"
     install -Dm644 "${PACKAGE_DIR}/packaging/pulse.service" "${SERVICE_PATH}"
+    install -Dm644 "${PACKAGE_DIR}/packaging/pulse-user.service" \
+        "${INSTALL_ROOT}/usr/local/share/pulse/pulse-user.service"
     install -d -m755 "${CONFIG_DIR}"
     install -d -m750 "${DATA_DIR}"
     chown "${PULSE_USER}:${PULSE_USER}" "${DATA_DIR}"
@@ -143,11 +201,15 @@ install_files() {
         chown "root:${PULSE_USER}" "${CONFIG_PATH}"
         log "已安装默认配置：${CONFIG_PATH}"
     fi
+    install_runtime_dropins
 }
 
 start_service() {
     log "启用并启动 pulse.service"
     systemctl daemon-reload
+    if [[ "${RUNTIME_KIND}" == "podman" ]]; then
+        systemctl restart podman.socket
+    fi
     systemctl enable pulse.service >/dev/null
 
     if ! systemctl restart pulse.service; then
@@ -172,6 +234,7 @@ main() {
     start_service
 
     log "安装完成：$(${BINARY_PATH} --version 2>/dev/null || printf 'pulse')"
+    log "容器运行时：${RUNTIME_KIND} (${RUNTIME_SOCKET})"
     log "Web 控制台：http://127.0.0.1:8080"
 }
 

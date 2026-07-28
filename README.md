@@ -2,7 +2,7 @@
 
 # Pulse
 
-**A lightweight Docker metrics collector and dashboard for a single host.**
+**A lightweight Docker and Podman metrics collector and dashboard for a single host.**
 
 [![CI](https://github.com/onewesong/pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/onewesong/pulse/actions/workflows/ci.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/onewesong/pulse?style=flat-square&color=orange)](https://github.com/onewesong/pulse/releases/latest)
@@ -15,23 +15,24 @@
 
 ---
 
-Pulse 是一个轻量的单机 Docker 指标采集器。它定时把容器 CPU、内存、网络、块 I/O、PID 和生命周期事件写入 SQLite，并通过无需外部资源的 Web 控制台展示趋势。
+Pulse 是一个轻量的单机 Docker/Podman 指标采集器。它定时把容器 CPU、内存、网络、块 I/O、PID 和生命周期事件写入 SQLite，并通过无需外部资源的 Web 控制台展示趋势；容器日志由运行时实时读取，不写入数据库。
 
 首版不调用任何 AI 模型；`/api/v1/analysis/context` 会输出带统计摘要、事件和降采样序列的稳定 JSON，后续可以直接交给模型分析。
 
 ## 功能
 
-- 默认每 15 秒采集本机所有 Docker 容器，保存 30 天。
+- 默认每 15 秒采集本机所有 Docker 或 Podman 容器，保存 30 天。
 - 容器列表、当前资源排行以及 1 小时至 30 天趋势。
 - CPU、内存工作集、网络收发速率、块 I/O 速率和 PID。
-- 启动、停止、重启、OOM、退出等 Docker 事件。
+- 启动、停止、重启、OOM、退出等容器事件。
+- 查看最近 100/500/1000 行日志并实时跟随 stdout、stderr。
 - SQLite WAL、批量事务、自动迁移和每小时历史清理。
-- Docker 离线时继续查看历史数据，并显示采集器降级状态。
+- 容器运行时离线时继续查看历史数据，并显示采集器降级状态。
 - 内嵌 HTML、CSS 和 Canvas 图表，不依赖 Node.js、CDN 或浏览器联网。
 
 ## 快速开始
 
-要求 Linux、Docker Engine 和稳定版 Rust。当前用户必须能访问 Docker Socket。
+要求 Linux、Docker Engine 或 Podman，以及稳定版 Rust。当前用户必须能访问对应的 Unix Socket。
 
 推荐使用 Makefile：
 
@@ -100,6 +101,40 @@ docker compose logs -f pulse
 > [!WARNING]
 > 挂载 Docker Socket 即使标记为只读，也仍可能通过 Docker API 控制宿主机，权限通常接近 root。请只运行可信镜像，不要将 Pulse Web 端口直接暴露到公网。
 
+## Podman
+
+Pulse 通过 Podman 的 Docker-compatible API 工作，配置项因向后兼容仍命名为 `docker.socket`。rootful Podman 默认 Socket 是 `/run/podman/podman.sock`：
+
+```bash
+sudo systemctl enable --now podman.socket
+PULSE_DOCKER__SOCKET=/run/podman/podman.sock \
+PULSE_DATABASE__PATH=./data/pulse.db \
+./pulse serve
+```
+
+使用容器运行 Pulse 时，将 Podman Socket 挂载到镜像默认路径；启用 SELinux 的主机还需要关闭该容器的标签隔离：
+
+```bash
+podman run -d --name pulse \
+  --security-opt label=disable \
+  -p 127.0.0.1:8080:8080 \
+  -v pulse-data:/data \
+  -v /run/podman/podman.sock:/var/run/docker.sock:ro \
+  ghcr.io/onewesong/pulse:latest
+```
+
+rootless Podman 的 Socket 位于 `$XDG_RUNTIME_DIR/podman/podman.sock`，并且只能看到同一用户创建的容器。发布包包含用户级单元，安装二进制后以该用户执行：
+
+```bash
+systemctl --user enable --now podman.socket
+mkdir -p ~/.config/systemd/user
+cp packaging/pulse-user.service ~/.config/systemd/user/pulse.service
+systemctl --user daemon-reload
+systemctl --user enable --now pulse.service
+```
+
+如需退出登录后继续运行，管理员可执行 `loginctl enable-linger <用户名>`。Podman API Socket 具有该用户下完整的容器控制权限，请勿经 TCP 暴露。
+
 镜像标签规则：
 
 - 推送到 `main`：发布 `edge` 和 `sha-*`。
@@ -108,11 +143,20 @@ docker compose logs -f pulse
 
 ## 一键安装
 
-一键安装要求 Linux x86_64、systemd 和已运行的 Docker Engine。脚本会下载最新稳定 Release、验证 SHA-256、创建 `pulse` 系统用户，并启用服务：
+一键安装要求 Linux x86_64、systemd，以及已运行的 Docker Engine 或 rootful Podman Socket。脚本会下载最新稳定 Release、验证 SHA-256、创建 `pulse` 系统用户，并启用服务：
 
 ```bash
 curl -fsSL https://github.com/onewesong/pulse/releases/latest/download/install.sh | sudo bash
 ```
+
+在只有 Podman 的主机上可显式选择运行时；安装器会为 rootful Podman Socket 配置 `pulse` 组访问权限并重启 Socket：
+
+```bash
+curl -fsSL https://github.com/onewesong/pulse/releases/latest/download/install.sh \
+  | sudo env PULSE_CONTAINER_RUNTIME=podman bash
+```
+
+也可通过 `PULSE_RUNTIME_SOCKET` 指定非默认 Socket。rootless Podman 应使用上一节的用户级 systemd 单元，而不是 root 安装器。
 
 指定版本：
 
@@ -128,6 +172,7 @@ curl -fsSL https://github.com/onewesong/pulse/releases/latest/download/install.s
 ```bash
 make release-static
 sudo useradd --system --home /var/lib/pulse --shell /usr/sbin/nologin pulse
+sudo usermod --append --groups docker pulse
 sudo install -Dm755 target/x86_64-unknown-linux-musl/release/pulse /usr/local/bin/pulse
 sudo install -Dm640 config/pulse.toml /etc/pulse/config.toml
 sudo chown root:pulse /etc/pulse/config.toml
@@ -136,16 +181,20 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now pulse
 ```
 
-`pulse` 用户通过 `SupplementaryGroups=docker` 访问 `/var/run/docker.sock`。Docker Socket 可以控制宿主机上的容器，通常等同于接近 root 的权限；请只在可信主机上运行，并保护 Pulse 服务账号。
+手动使用 Docker 安装时，`pulse` 用户通过 `docker` 补充组访问 `/var/run/docker.sock`；一键安装器会生成相应的 systemd drop-in。容器运行时 Socket 可以控制宿主机上的容器，通常具有很高权限；请只在可信主机上运行，并保护 Pulse 服务账号。
 
 ## 发布版本
 
 推送与 `Cargo.toml` 版本一致的 `v*` 标签后，GitHub Actions 会自动执行格式检查、测试和 Clippy，构建不依赖宿主机 glibc 的 Linux x86_64 musl 静态包、发布多架构 GHCR 镜像，并创建带 SHA-256 校验文件的 GitHub Release。
 
 ```bash
-# 先更新 Cargo.toml 和 Cargo.lock 中的版本并提交
-make tag VERSION=0.1.2
-git push origin v0.1.2
+# 自动同步 Cargo.toml 与 Cargo.lock 的版本（要求工作区干净）
+make bump VERSION=0.1.5
+git add Cargo.toml Cargo.lock && git commit -m "chore: bump version to 0.1.5"
+
+# 仅推送 tag 会触发发布
+make tag VERSION=0.1.5
+git push origin v0.1.5
 ```
 
 标签包含预发布后缀时（例如 `v0.2.0-rc.1`），生成的 GitHub Release 会自动标记为 Pre-release。标签版本与 `Cargo.toml` 不一致时，工作流会拒绝发布。
@@ -155,11 +204,12 @@ git push origin v0.1.2
 - `GET /api/v1/containers`
 - `GET /api/v1/containers/{id}/metrics?from=<毫秒>&to=<毫秒>&max_points=2000`
 - `GET /api/v1/containers/{id}/events?from=<毫秒>&to=<毫秒>`
+- `GET /api/v1/containers/{id}/logs?tail=500&follow=true&stdout=true&stderr=true`
 - `GET /api/v1/analysis/context?container_ids=<id1,id2>&from=<毫秒>&to=<毫秒>`
 - `GET /api/v1/system/status`
 - `GET /health/live` 和 `GET /health/ready`
 
-容器 ID 可以使用无歧义的十六进制前缀。查询范围不能超过配置的保留期，分析接口一次最多接受 10 个容器。
+容器 ID 可以使用无歧义的十六进制前缀。查询范围不能超过配置的保留期，分析接口一次最多接受 10 个容器。日志接口返回 `application/x-ndjson` 流，`tail` 范围为 1 到 5000；日志直接来自当前运行时，因此运行时离线或容器已被删除时不可用。
 
 ## 开发与测试
 

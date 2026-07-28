@@ -1,13 +1,20 @@
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 use askama::Template;
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
+use bollard::{
+    container::LogOutput,
+    errors::Error as BollardError,
+    query_parameters::{InspectContainerOptions, LogsOptionsBuilder},
+};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower_http::{
@@ -17,6 +24,7 @@ use tower_http::{
 use crate::{
     db::Database,
     models::{CollectorStatus, ContainerEvent, ContainerSummary, MetricPoint},
+    runtime::ContainerRuntime,
 };
 
 #[derive(Clone)]
@@ -25,6 +33,7 @@ pub struct AppState {
     pub retention_days: u64,
     pub max_points: usize,
     pub collector_interval_seconds: u64,
+    pub runtime: ContainerRuntime,
 }
 
 #[derive(Template)]
@@ -58,6 +67,34 @@ struct AnalysisQuery {
     container_ids: String,
     from: Option<i64>,
     to: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct LogsQuery {
+    tail: usize,
+    follow: bool,
+    stdout: bool,
+    stderr: bool,
+}
+
+impl Default for LogsQuery {
+    fn default() -> Self {
+        Self {
+            tail: 500,
+            follow: true,
+            stdout: true,
+            stderr: true,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LogRecord<'a> {
+    r#type: &'static str,
+    stream: Option<&'static str>,
+    timestamp: Option<&'a str>,
+    message: &'a str,
 }
 
 #[derive(Debug, Serialize)]
@@ -158,6 +195,15 @@ impl ApiError {
             message: "服务暂时不可用".into(),
         }
     }
+
+    fn runtime(error: impl std::fmt::Display) -> Self {
+        tracing::warn!(%error, "容器运行时请求失败");
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "runtime_unavailable",
+            message: "容器运行时暂时不可用".into(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -185,6 +231,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/containers", get(containers))
         .route("/api/v1/containers/{id}/metrics", get(metrics))
         .route("/api/v1/containers/{id}/events", get(events))
+        .route("/api/v1/containers/{id}/logs", get(logs))
         .route("/api/v1/analysis/context", get(analysis_context))
         .route("/api/v1/system/status", get(system_status))
         .with_state(state)
@@ -290,6 +337,123 @@ async fn events(
         to_ms: to,
         events,
     }))
+}
+
+async fn logs(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Response, ApiError> {
+    if query.tail == 0 || query.tail > 5_000 {
+        return Err(ApiError::bad_request("tail 必须在 1..=5000 之间"));
+    }
+    if !query.stdout && !query.stderr {
+        return Err(ApiError::bad_request("stdout 和 stderr 至少需要启用一个"));
+    }
+
+    let container = resolve_container(&state, &id).await?;
+    let docker = state.runtime.client().map_err(ApiError::runtime)?;
+    let inspect = tokio::time::timeout(
+        state.runtime.timeout(),
+        docker.inspect_container(&container.docker_id, None::<InspectContainerOptions>),
+    )
+    .await
+    .map_err(|_| ApiError::runtime("检查容器超时"))?;
+    if let Err(error) = inspect {
+        return Err(runtime_api_error(error, &container.docker_id));
+    }
+
+    let options = LogsOptionsBuilder::default()
+        .follow(query.follow)
+        .stdout(query.stdout)
+        .stderr(query.stderr)
+        .timestamps(true)
+        .tail(&query.tail.to_string())
+        .build();
+    let container_id = container.docker_id.clone();
+    let stream = docker
+        .logs(&container.docker_id, Some(options))
+        .map(move |item| {
+            let line = match item {
+                Ok(output) => serialize_log_output(&output),
+                Err(error) => {
+                    tracing::warn!(container_id = %container_id, %error, "容器日志流中断");
+                    serialize_log_error("日志流已中断，请重新连接")
+                }
+            };
+            Ok::<_, Infallible>(line)
+        });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-accel-buffering", "no")
+        .header(header::CONTENT_ENCODING, "identity")
+        .body(Body::from_stream(stream))
+        .map_err(ApiError::internal)
+}
+
+fn runtime_api_error(error: BollardError, id: &str) -> ApiError {
+    match error {
+        BollardError::DockerResponseServerError {
+            status_code: 404, ..
+        } => ApiError::not_found(format!("容器 {id} 已不在运行时中")),
+        BollardError::DockerResponseServerError {
+            status_code: 409, ..
+        } => ApiError {
+            status: StatusCode::CONFLICT,
+            code: "logs_unavailable",
+            message: "该容器的日志不可用".into(),
+        },
+        error => ApiError::runtime(error),
+    }
+}
+
+fn serialize_log_output(output: &LogOutput) -> String {
+    let stream = match output {
+        LogOutput::StdOut { .. } => "stdout",
+        LogOutput::StdErr { .. } => "stderr",
+        LogOutput::StdIn { .. } => "stdin",
+        LogOutput::Console { .. } => "console",
+    };
+    let message = String::from_utf8_lossy(output.as_ref());
+    let message = message.trim_end_matches(['\r', '\n']);
+    let (timestamp, message) = split_log_timestamp(message);
+    let record = LogRecord {
+        r#type: "log",
+        stream: Some(stream),
+        timestamp,
+        message,
+    };
+    format!(
+        "{}\n",
+        serde_json::to_string(&record).expect("日志记录可序列化")
+    )
+}
+
+fn serialize_log_error(message: &str) -> String {
+    let record = LogRecord {
+        r#type: "error",
+        stream: None,
+        timestamp: None,
+        message,
+    };
+    format!(
+        "{}\n",
+        serde_json::to_string(&record).expect("日志错误可序列化")
+    )
+}
+
+fn split_log_timestamp(message: &str) -> (Option<&str>, &str) {
+    let Some((candidate, rest)) = message.split_once(' ') else {
+        return (None, message);
+    };
+    if chrono::DateTime::parse_from_rfc3339(candidate).is_ok() {
+        (Some(candidate), rest)
+    } else {
+        (None, message)
+    }
 }
 
 async fn system_status(
@@ -495,7 +659,11 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use crate::models::{ContainerMetadata, MetricSample, Observation};
+    use crate::{
+        config::DockerConfig,
+        models::{ContainerMetadata, MetricSample, Observation},
+        runtime::ContainerRuntime,
+    };
 
     use super::*;
 
@@ -507,6 +675,19 @@ mod tests {
         assert_eq!(summary.p95, Some(96.0));
     }
 
+    #[test]
+    fn log_output_is_ndjson_and_extracts_runtime_timestamp() {
+        let output = LogOutput::StdErr {
+            message: "2026-07-28T12:34:56.123456789Z failure\n".into(),
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(serialize_log_output(&output).trim()).unwrap();
+        assert_eq!(value["type"], "log");
+        assert_eq!(value["stream"], "stderr");
+        assert_eq!(value["timestamp"], "2026-07-28T12:34:56.123456789Z");
+        assert_eq!(value["message"], "failure");
+    }
+
     #[tokio::test]
     async fn validates_time_range_and_point_limit() {
         let state = AppState {
@@ -514,6 +695,7 @@ mod tests {
             retention_days: 30,
             max_points: 2000,
             collector_interval_seconds: 15,
+            runtime: test_runtime(),
         };
         let now = now_ms();
         assert!(
@@ -557,6 +739,7 @@ mod tests {
         )
         .unwrap();
         assert!(body.contains("Pulse"));
+        assert!(body.contains("id=\"log-output\" class=\"log-output hidden\""));
         assert!(!body.contains("https://"));
 
         let response = app
@@ -602,6 +785,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logs_validate_tail_and_container_before_opening_runtime_stream() {
+        let app = test_router().await;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/containers/abc/logs?tail=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/containers/abc/logs?tail=100")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn logs_report_bad_gateway_when_runtime_is_offline() {
+        let db = Database::connect_memory().await.unwrap();
+        let id = "b".repeat(64);
+        db.write_observations(&[Observation {
+            container: ContainerMetadata {
+                docker_id: id.clone(),
+                name: "offline".into(),
+                image: "busybox".into(),
+                labels: HashMap::new(),
+                state: "exited".into(),
+                status: "Exited".into(),
+                docker_created_at_ms: None,
+                seen_at_ms: now_ms(),
+            },
+            sample: None,
+        }])
+        .await
+        .unwrap();
+        let app = router(AppState {
+            db,
+            retention_days: 30,
+            max_points: 2000,
+            collector_interval_seconds: 15,
+            runtime: test_runtime(),
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/containers/{id}/logs"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
     async fn analysis_context_has_versioned_summary_and_series() {
         let db = Database::connect_memory().await.unwrap();
         let now = now_ms();
@@ -638,6 +886,7 @@ mod tests {
             retention_days: 30,
             max_points: 2000,
             collector_interval_seconds: 15,
+            runtime: test_runtime(),
         });
         let uri = format!(
             "/api/v1/analysis/context?container_ids={id}&from={}&to={now}",
@@ -660,6 +909,14 @@ mod tests {
             retention_days: 30,
             max_points: 2000,
             collector_interval_seconds: 15,
+            runtime: test_runtime(),
+        })
+    }
+
+    fn test_runtime() -> ContainerRuntime {
+        ContainerRuntime::new(&DockerConfig {
+            socket: "/tmp/pulse-test-runtime.sock".into(),
+            timeout_seconds: 1,
         })
     }
 }

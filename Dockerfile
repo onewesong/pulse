@@ -15,7 +15,7 @@ FROM debian:bookworm-slim
 ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="Pulse" \
-      org.opencontainers.image.description="Lightweight Docker container metrics collector and dashboard" \
+      org.opencontainers.image.description="Lightweight Docker and Podman container metrics collector and dashboard" \
       org.opencontainers.image.source="https://github.com/onewesong/pulse" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"

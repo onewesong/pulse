@@ -69,3 +69,33 @@ jobs:
             VERSION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  podman:
+    name: Podman compatibility
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust and Podman
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install --yes podman
+
+      - name: Cache Cargo files
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: podman-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            podman-${{ runner.os }}-
+
+      - name: Exercise Podman API
+        run: bash scripts/test-runtime-compat.sh

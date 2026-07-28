@@ -96,6 +96,7 @@ jobs:
           install -m644 README.md LICENSE "dist/${package}/"
           install -m644 config/pulse.toml "dist/${package}/config/"
           install -m644 packaging/pulse.service "dist/${package}/packaging/"
+          install -m644 packaging/pulse-user.service "dist/${package}/packaging/"
           tar -C dist -czf "dist/${archive}" "${package}"
           install -m755 scripts/install.sh dist/install.sh
           rm -rf "dist/${package}"

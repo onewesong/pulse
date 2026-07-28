@@ -1,0 +1,27 @@
+[Unit]
+Description=Pulse Container Metrics (Rootless Podman)
+After=podman.socket
+Wants=podman.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/pulse serve
+Restart=on-failure
+RestartSec=5s
+Environment=PULSE_DOCKER__SOCKET=%t/podman/podman.sock
+Environment=PULSE_DATABASE__PATH=%h/.local/share/pulse/pulse.db
+Environment=PULSE_WEB__LISTEN=127.0.0.1:8080
+Environment=RUST_LOG=pulse=info,tower_http=info
+WorkingDirectory=%h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=default.target

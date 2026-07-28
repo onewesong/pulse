@@ -1,4 +1,4 @@
-const app={containers:[],range:3600000,detailId:null,timer:null};
+const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false};
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>'"]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
 const fmtPct=value=>value==null?"—":`${value.toFixed(value>=10?1:2)}%`;
@@ -16,18 +16,18 @@ async function refreshDashboard(){
     $("last-updated").textContent=`最后刷新 ${fmtTime(list.generated_at_ms)}`;
   }catch(error){setStatus(false,error.message);notify(error.message)}
 }
-function renderStatus(status){setStatus(status.collector.docker_connected,status.collector.docker_connected?`采集正常 · ${status.collector_interval_seconds} 秒`:(status.collector.last_error||"Docker 暂时不可用"));$("running-count").textContent=status.running_containers;$("stopped-count").textContent=status.stopped_containers}
+function renderStatus(status){setStatus(status.collector.docker_connected,status.collector.docker_connected?`采集正常 · ${status.collector_interval_seconds} 秒`:(status.collector.last_error||"容器运行时暂时不可用"));$("running-count").textContent=status.running_containers;$("stopped-count").textContent=status.stopped_containers}
 function setStatus(ok,text){$("status-dot").className=`status-dot ${ok?"ok":"error"}`;$("status-text").textContent=text}
 function renderSummary(){const running=app.containers.filter(item=>item.state==="running");const cpu=running.reduce((sum,item)=>sum+(item.cpu_percent||0),0);const memory=running.reduce((sum,item)=>sum+(item.memory_working_set_bytes||0),0);$("cpu-total").textContent=fmtPct(cpu);$("memory-total").textContent=fmtBytes(memory)}
 function renderRows(){
   const query=$("search-input").value.trim().toLowerCase();const rows=app.containers.filter(item=>`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query));
-  $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="7" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查 Docker 连接"}</td></tr>`;
+  $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="7" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
   document.querySelectorAll("#container-rows tr[data-id]").forEach(row=>row.addEventListener("click",()=>navigate(`/containers/${row.dataset.id}`)));
 }
 
 function navigate(path){history.pushState({},"",path);route()}
 function route(){
-  const match=location.pathname.match(/^\/containers\/([a-f0-9]+)$/i);clearInterval(app.timer);
+  const match=location.pathname.match(/^\/containers\/([a-f0-9]+)$/i);clearInterval(app.timer);hideLogs();
   if(match){app.detailId=match[1];$("dashboard-page").classList.add("hidden");$("detail-page").classList.remove("hidden");refreshDetail();app.timer=setInterval(refreshDetail,15000)}
   else{app.detailId=null;$("detail-page").classList.add("hidden");$("dashboard-page").classList.remove("hidden");refreshDashboard();app.timer=setInterval(refreshDashboard,15000)}
 }
@@ -48,7 +48,42 @@ function renderDetail(response,eventResponse){
   renderEvents(eventResponse.events);$("analysis-link").href=`/api/v1/analysis/context?container_ids=${item.docker_id}&from=${response.from_ms}&to=${response.to_ms}`;
 }
 const card=(label,value,small)=>`<article class="stat-card"><span>${esc(label)}</span><strong>${esc(value)}</strong><small>${esc(small)}</small></article>`;
-function renderEvents(events){$("event-list").innerHTML=events.length?events.slice().reverse().map(event=>`<li><time>${fmtTime(event.occurred_at_ms)}</time><span class="event-action">${esc(event.action)}</span><span>${event.exit_code==null?"Docker 容器事件":`退出码 ${event.exit_code}`}${event.oom_killed?" · OOM":""}</span></li>`).join(""):`<li class="empty">所选时间范围内暂无事件</li>`}
+function renderEvents(events){$("event-list").innerHTML=events.length?events.slice().reverse().map(event=>`<li><time>${fmtTime(event.occurred_at_ms)}</time><span class="event-action">${esc(event.action)}</span><span>${event.exit_code==null?"容器事件":`退出码 ${event.exit_code}`}${event.oom_killed?" · OOM":""}</span></li>`).join(""):`<li class="empty">所选时间范围内暂无事件</li>`}
+
+function disconnectLogs(){if(app.logController){app.logController.abort();app.logController=null}}
+function hideLogs(){disconnectLogs();app.logVisible=false;$("log-output").classList.add("hidden");$("log-view-controls").classList.add("hidden");$("log-toggle").textContent="查看日志";$("log-toggle").setAttribute("aria-expanded","false");setLogStatus("","未打开")}
+function toggleLogs(){if(app.logVisible){hideLogs();return}app.logVisible=true;$("log-output").classList.remove("hidden");$("log-view-controls").classList.remove("hidden");$("log-toggle").textContent="收起日志";$("log-toggle").setAttribute("aria-expanded","true");connectLogs(true)}
+function setLogStatus(state,text){$("log-status-dot").className=`log-status-dot ${state}`;$("log-status").textContent=text}
+function clearLogs(message="暂无日志输出"){$("log-output").innerHTML=`<div class="log-empty">${esc(message)}</div>`;app.logLines=0}
+function appendLog(record){
+  if(record.type==="error"){setLogStatus("error",record.message);notify(record.message);return false}
+  const output=$("log-output"),empty=output.querySelector(".log-empty");if(empty)empty.remove();
+  const line=document.createElement("div");line.className=`log-line ${record.stream||"console"}`;
+  const time=document.createElement("time");time.textContent=record.timestamp?new Date(record.timestamp).toLocaleTimeString("zh-CN",{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3}):"—";
+  const stream=document.createElement("span");stream.className="log-stream";stream.textContent=record.stream||"console";
+  const message=document.createElement("span");message.className="log-message";message.textContent=record.message;
+  line.append(time,stream,message);output.append(line);app.logLines++;
+  while(app.logLines>5000&&output.firstElementChild){output.firstElementChild.remove();app.logLines--}
+  if(app.logAutoScroll)output.scrollTop=output.scrollHeight;
+  return true;
+}
+async function connectLogs(reset){
+  disconnectLogs();if(reset)clearLogs("正在加载最近日志…");if(!app.detailId)return;
+  const controller=new AbortController();app.logController=controller;setLogStatus("connecting","正在连接实时日志…");
+  const tail=$("log-tail").value;
+  try{
+    const response=await fetch(`/api/v1/containers/${app.detailId}/logs?tail=${tail}&follow=true`,{headers:{Accept:"application/x-ndjson"},signal:controller.signal});
+    if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.message||`日志请求失败 (${response.status})`)}
+    if(!response.body)throw new Error("浏览器不支持流式日志");
+    setLogStatus("connected","实时跟随中");const reader=response.body.getReader(),decoder=new TextDecoder();let buffer="",streamFailed=false;
+    while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});let newline;
+      while((newline=buffer.indexOf("\n"))>=0){const raw=buffer.slice(0,newline);buffer=buffer.slice(newline+1);if(raw.trim()&&!appendLog(JSON.parse(raw)))streamFailed=true}
+      if(done)break;
+    }
+    if(buffer.trim()&&!appendLog(JSON.parse(buffer)))streamFailed=true;if(!controller.signal.aborted&&!streamFailed)setLogStatus("ended","日志流已结束");
+  }catch(error){if(error.name!=="AbortError"){setLogStatus("error",error.message);clearLogs(error.message);notify(error.message)}}
+  finally{if(app.logController===controller)app.logController=null}
+}
 
 function drawChart(canvas,points,series){
   const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2),width=Math.max(300,rect.width),height=rect.height||260;canvas.width=width*dpr;canvas.height=height*dpr;const ctx=canvas.getContext("2d");ctx.scale(dpr,dpr);ctx.clearRect(0,0,width,height);
@@ -62,4 +97,5 @@ function drawChart(canvas,points,series){
 
 $("refresh-button").addEventListener("click",refreshDashboard);$("search-input").addEventListener("input",renderRows);$("back-button").addEventListener("click",()=>navigate("/"));window.addEventListener("popstate",route);document.querySelectorAll("[data-nav]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();navigate(link.pathname)}));
 $("range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.range=Number(button.dataset.range);refreshDetail()});
+$("log-toggle").addEventListener("click",toggleLogs);$("log-tail").addEventListener("change",()=>connectLogs(true));$("log-reconnect").addEventListener("click",()=>connectLogs(true));$("log-clear").addEventListener("click",()=>clearLogs());$("log-autoscroll").addEventListener("click",event=>{app.logAutoScroll=!app.logAutoScroll;event.currentTarget.classList.toggle("active",app.logAutoScroll);event.currentTarget.textContent=app.logAutoScroll?"自动滚动":"已暂停滚动";if(app.logAutoScroll){const output=$("log-output");output.scrollTop=output.scrollHeight}});
 window.addEventListener("resize",()=>{if(app.detailId)refreshDetail()});route();

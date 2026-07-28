@@ -1,13 +1,11 @@
 [Unit]
-Description=Pulse Docker Container Metrics
-After=docker.service network.target
-Wants=docker.service
+Description=Pulse Container Metrics
+After=network.target
 
 [Service]
 Type=simple
 User=pulse
 Group=pulse
-SupplementaryGroups=docker
 ExecStart=/usr/local/bin/pulse serve --config /etc/pulse/config.toml
 Restart=on-failure
 RestartSec=5s

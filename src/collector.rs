@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use bollard::{
-    API_DEFAULT_VERSION, Docker,
+    Docker,
     models::{ContainerStatsResponse, ContainerSummary, EventMessageTypeEnum},
     query_parameters::{EventsOptionsBuilder, ListContainersOptionsBuilder, StatsOptionsBuilder},
 };
@@ -18,9 +18,15 @@ use crate::{
     config::{AppConfig, FilterConfig, labels_match},
     db::Database,
     models::{ContainerMetadata, MetricSample, NewContainerEvent, Observation},
+    runtime::ContainerRuntime,
 };
 
-pub async fn run_sampler(db: Database, config: Arc<AppConfig>, cancel: CancellationToken) {
+pub async fn run_sampler(
+    db: Database,
+    config: Arc<AppConfig>,
+    runtime: ContainerRuntime,
+    cancel: CancellationToken,
+) {
     let mut ticker = tokio::time::interval(Duration::from_secs(config.collector.interval_seconds));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -28,8 +34,8 @@ pub async fn run_sampler(db: Database, config: Arc<AppConfig>, cancel: Cancellat
             biased;
             _ = cancel.cancelled() => break,
             _ = ticker.tick() => {
-                if let Err(error) = collect_once(&db, &config).await {
-                    error!(%error, "Docker 指标采集失败");
+                if let Err(error) = collect_once(&db, &config, &runtime).await {
+                    error!(%error, "容器指标采集失败");
                     let _ = db.set_collector_status(false, Some(&format!("{error:#}"))).await;
                 }
             }
@@ -38,12 +44,17 @@ pub async fn run_sampler(db: Database, config: Arc<AppConfig>, cancel: Cancellat
     debug!("指标采集任务已停止");
 }
 
-pub async fn run_event_listener(db: Database, config: Arc<AppConfig>, cancel: CancellationToken) {
+pub async fn run_event_listener(
+    db: Database,
+    config: Arc<AppConfig>,
+    runtime: ContainerRuntime,
+    cancel: CancellationToken,
+) {
     let mut backoff = Duration::from_secs(1);
     let mut since = chrono::Utc::now().timestamp().to_string();
 
     while !cancel.is_cancelled() {
-        match docker_client(&config) {
+        match runtime.client() {
             Ok(docker) => {
                 let event_filters = HashMap::from([("type", vec!["container"])]);
                 let options = EventsOptionsBuilder::default()
@@ -64,19 +75,19 @@ pub async fn run_event_listener(db: Database, config: Arc<AppConfig>, cancel: Ca
                                 if let Some(event) = convert_event(event, &config.filters)
                                     && let Err(error) = db.write_event(&event).await
                                 {
-                                    warn!(%error, "保存 Docker 事件失败");
+                                    warn!(%error, "保存容器事件失败");
                                 }
                             }
                             Ok(None) => break,
                             Err(error) => {
-                                warn!(%error, "Docker 事件流断开");
+                                warn!(%error, "容器事件流断开");
                                 break;
                             }
                         }
                     }
                 }
             }
-            Err(error) => warn!(%error, "无法连接 Docker 事件流"),
+            Err(error) => warn!(%error, "无法连接容器事件流"),
         }
 
         tokio::select! {
@@ -107,15 +118,15 @@ pub async fn run_cleanup(db: Database, retention_days: u64, cancel: Cancellation
     }
 }
 
-async fn collect_once(db: &Database, config: &AppConfig) -> Result<()> {
-    let docker = docker_client(config)?;
-    docker.ping().await.context("Docker ping 失败")?;
+async fn collect_once(db: &Database, config: &AppConfig, runtime: &ContainerRuntime) -> Result<()> {
+    let docker = runtime.client()?;
+    docker.ping().await.context("容器运行时 ping 失败")?;
     let containers = docker
         .list_containers(Some(
             ListContainersOptionsBuilder::default().all(true).build(),
         ))
         .await
-        .context("列出 Docker 容器失败")?;
+        .context("列出容器失败")?;
     let now = chrono::Utc::now().timestamp_millis();
     let selected: Vec<_> = containers
         .into_iter()
@@ -131,7 +142,7 @@ async fn collect_once(db: &Database, config: &AppConfig) -> Result<()> {
     let observations = stream::iter(selected.into_iter().map(|container| {
         let docker = docker.clone();
         let semaphore = semaphore.clone();
-        let timeout_duration = Duration::from_secs(config.docker.timeout_seconds);
+        let timeout_duration = runtime.timeout();
         async move {
             let metadata = metadata_from_summary(&container, now)?;
             if metadata.state != "running" {
@@ -177,17 +188,8 @@ async fn collect_once(db: &Database, config: &AppConfig) -> Result<()> {
         .await
         .context("批量保存采集结果失败")?;
     db.set_collector_status(true, None).await?;
-    debug!(containers = observations.len(), "Docker 指标采集完成");
+    debug!(containers = observations.len(), "容器指标采集完成");
     Ok(())
-}
-
-fn docker_client(config: &AppConfig) -> Result<Docker> {
-    Docker::connect_with_unix(
-        &config.docker.socket,
-        config.docker.timeout_seconds,
-        API_DEFAULT_VERSION,
-    )
-    .context("创建 Docker Socket 客户端失败")
 }
 
 async fn read_stats(docker: &Docker, id: &str) -> Result<ContainerStatsResponse> {
@@ -203,7 +205,7 @@ async fn read_stats(docker: &Docker, id: &str) -> Result<ContainerStatsResponse>
     stream
         .try_next()
         .await?
-        .ok_or_else(|| anyhow!("Docker 未返回指标"))
+        .ok_or_else(|| anyhow!("容器运行时未返回指标"))
 }
 
 fn metadata_from_summary(summary: &ContainerSummary, seen_at_ms: i64) -> Result<ContainerMetadata> {

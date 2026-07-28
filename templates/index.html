@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Pulse Docker 容器指标控制台">
+  <meta name="description" content="Pulse 容器指标与日志控制台">
   <title>Pulse · 容器指标</title>
   <link rel="stylesheet" href="/assets/style.css">
 </head>
@@ -16,7 +16,7 @@
 
   <main id="dashboard-page" class="page">
     <section class="hero">
-      <div><p class="eyebrow">DOCKER OBSERVABILITY</p><h1>容器运行态势</h1><p class="subtitle">本机资源趋势、生命周期事件和可供 AI 使用的分析数据。</p></div>
+      <div><p class="eyebrow">CONTAINER OBSERVABILITY</p><h1>容器运行态势</h1><p class="subtitle">本机资源趋势、生命周期事件、实时日志和可供 AI 使用的分析数据。</p></div>
       <button id="refresh-button" class="button">立即刷新</button>
     </section>
     <section class="stats-grid">
@@ -46,11 +46,23 @@
       <article class="chart-card"><div><h2>网络</h2><p>每秒收发速率</p></div><canvas id="network-chart"></canvas></article>
       <article class="chart-card"><div><h2>块 I/O</h2><p>每秒读写速率</p></div><canvas id="block-chart"></canvas></article>
     </section>
-    <section class="panel events-panel"><div class="panel-head"><div><h2>生命周期事件</h2><p>所选时间范围内的 Docker 事件</p></div><a id="analysis-link" class="button secondary" href="#">分析上下文 JSON</a></div><ol id="event-list" class="event-list"><li class="empty">暂无事件</li></ol></section>
+    <section class="panel logs-panel">
+      <div class="panel-head log-head">
+        <div><h2>容器日志</h2><p><span id="log-status-dot" class="log-status-dot"></span><span id="log-status">未打开</span></p></div>
+        <div id="log-view-controls" class="log-controls hidden">
+          <label>最近 <select id="log-tail"><option value="100">100 行</option><option value="500" selected>500 行</option><option value="1000">1000 行</option></select></label>
+          <button id="log-autoscroll" class="button secondary active" type="button">自动滚动</button>
+          <button id="log-clear" class="button secondary" type="button">清空</button>
+          <button id="log-reconnect" class="button" type="button">重新连接</button>
+        </div>
+        <button id="log-toggle" class="button" type="button" aria-expanded="false">查看日志</button>
+      </div>
+      <div id="log-output" class="log-output hidden" role="log" aria-live="off"><div class="log-empty">正在加载最近日志…</div></div>
+    </section>
+    <section class="panel events-panel"><div class="panel-head"><div><h2>生命周期事件</h2><p>所选时间范围内的容器事件</p></div><a id="analysis-link" class="button secondary" href="#">分析上下文 JSON</a></div><ol id="event-list" class="event-list"><li class="empty">暂无事件</li></ol></section>
   </main>
 
   <div id="toast" class="toast hidden" role="alert"></div>
   <script src="/assets/app.js" defer></script>
 </body>
 </html>
-

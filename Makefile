@@ -14,10 +14,11 @@ BINARY := pulse
 RELEASE_BINARY := target/release/$(BINARY)
 CONFIG_SOURCE := config/pulse.toml
 SERVICE_SOURCE := packaging/pulse.service
+USER_SERVICE_SOURCE := packaging/pulse-user.service
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build release release-static fmt fmt-check test clippy scripts-check check run clean install uninstall tag docker-build docker-compose-check docker-up docker-down
+.PHONY: help build release release-static fmt fmt-check test clippy scripts-check check run clean install uninstall bump tag docker-build docker-compose-check docker-up docker-down
 
 help: ## 显示可用命令
 	@awk 'BEGIN {FS = ":.*## "; printf "Pulse 常用命令：\n\n"} /^[a-zA-Z_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -46,15 +47,16 @@ clippy: ## 运行严格 Clippy 检查
 	$(CARGO) clippy --locked --all-targets -- -D warnings
 
 scripts-check: ## 检查并测试安装脚本
-	bash -n scripts/install.sh scripts/test-install.sh
+	bash -n scripts/install.sh scripts/test-install.sh scripts/bump-version.sh scripts/test-bump-version.sh scripts/test-runtime-compat.sh
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck scripts/install.sh scripts/test-install.sh; \
+		shellcheck scripts/install.sh scripts/test-install.sh scripts/bump-version.sh scripts/test-bump-version.sh scripts/test-runtime-compat.sh; \
 	elif [[ "$(REQUIRE_SHELLCHECK)" == "1" ]]; then \
 		echo "缺少必要命令：shellcheck" >&2; exit 1; \
 	else \
 		echo "提示：未安装 shellcheck，已跳过静态检查"; \
 	fi
 	bash scripts/test-install.sh
+	CARGO="$(CARGO)" bash scripts/test-bump-version.sh
 
 check: fmt-check test clippy scripts-check ## 运行提交前的全部质量检查
 
@@ -84,11 +86,17 @@ install: release ## 安装二进制、示例配置和 systemd 单元
 	install -Dm755 $(RELEASE_BINARY) $(DESTDIR)$(PREFIX)/bin/$(BINARY)
 	install -Dm640 $(CONFIG_SOURCE) $(DESTDIR)$(SYSCONFDIR)/pulse/config.toml
 	install -Dm644 $(SERVICE_SOURCE) $(DESTDIR)$(SYSTEMD_UNIT_DIR)/pulse.service
+	install -Dm644 $(USER_SERVICE_SOURCE) $(DESTDIR)$(PREFIX)/share/pulse/pulse-user.service
 
 uninstall: ## 删除由 make install 安装的文件
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BINARY)
 	rm -f $(DESTDIR)$(SYSCONFDIR)/pulse/config.toml
 	rm -f $(DESTDIR)$(SYSTEMD_UNIT_DIR)/pulse.service
+	rm -f $(DESTDIR)$(PREFIX)/share/pulse/pulse-user.service
+
+bump: ## 同步更新 Cargo.toml 与 Cargo.lock 版本，用法：make bump VERSION=0.1.5
+	@test -n "$(VERSION)" || { echo "请指定 VERSION，例如 make bump VERSION=0.1.5" >&2; exit 1; }
+	CARGO="$(CARGO)" bash scripts/bump-version.sh "$(VERSION)"
 
 tag: ## 创建发布标签，用法：make tag VERSION=0.1.4
 	@test -n "$(VERSION)" || { echo "请指定 VERSION，例如 make tag VERSION=0.1.4" >&2; exit 1; }

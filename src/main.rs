@@ -6,6 +6,7 @@ use pulse::{
     collector::{run_cleanup, run_event_listener, run_sampler},
     config::{AppConfig, ensure_database_parent},
     db::Database,
+    runtime::ContainerRuntime,
     web::{AppState, router},
 };
 use tokio_util::sync::CancellationToken;
@@ -13,7 +14,11 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "pulse", version, about = "Docker 容器指标采集与趋势查看工具")]
+#[command(
+    name = "pulse",
+    version,
+    about = "Docker/Podman 容器指标与日志查看工具"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -48,6 +53,7 @@ async fn main() -> Result<()> {
 
 async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let config = Arc::new(AppConfig::load(config_path.as_deref()).context("加载配置失败")?);
+    let runtime = ContainerRuntime::new(&config.docker);
     ensure_database_parent(&config.database.path)?;
     let db = Database::connect(&config.database.path).await?;
     let listener = tokio::net::TcpListener::bind(&config.web.listen)
@@ -58,11 +64,13 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let sampler = tokio::spawn(run_sampler(
         db.clone(),
         config.clone(),
+        runtime.clone(),
         cancel.child_token(),
     ));
     let event_listener = tokio::spawn(run_event_listener(
         db.clone(),
         config.clone(),
+        runtime.clone(),
         cancel.child_token(),
     ));
     let cleanup = tokio::spawn(run_cleanup(
@@ -76,6 +84,7 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         retention_days: config.collector.retention_days,
         max_points: config.web.max_points,
         collector_interval_seconds: config.collector.interval_seconds,
+        runtime,
     });
 
     info!(listen = %config.web.listen, database = %config.database.path.display(), "Pulse 已启动");
