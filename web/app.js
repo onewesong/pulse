@@ -1,4 +1,4 @@
-const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false};
+const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false,sort:{key:"cpu_percent",direction:"desc"}};
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>'"]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
 const fmtPct=value=>value==null?"—":`${value.toFixed(value>=10?1:2)}%`;
@@ -20,10 +20,33 @@ function renderStatus(status){setStatus(status.collector.docker_connected,status
 function setStatus(ok,text){$("status-dot").className=`status-dot ${ok?"ok":"error"}`;$("status-text").textContent=text}
 function renderSummary(){const running=app.containers.filter(item=>item.state==="running");const cpu=running.reduce((sum,item)=>sum+(item.cpu_percent||0),0);const memory=running.reduce((sum,item)=>sum+(item.memory_working_set_bytes||0),0);$("cpu-total").textContent=fmtPct(cpu);$("memory-total").textContent=fmtBytes(memory)}
 function renderRows(){
-  const query=$("search-input").value.trim().toLowerCase();const rows=app.containers.filter(item=>`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query));
+  const query=$("search-input").value.trim().toLowerCase();const rows=sortContainers(app.containers.filter(item=>`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query)));
   $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value" title="${esc(item.status)}">${esc(fmtRuntime(item))}</td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
   document.querySelectorAll("#container-rows tr[data-id]").forEach(row=>row.addEventListener("click",()=>navigate(`/containers/${row.dataset.id}`)));
 }
+const collator=new Intl.Collator("zh-CN",{numeric:true,sensitivity:"base"});
+function sortValue(item,key){
+  if(key==="name")return item.name;
+  if(key==="state")return item.state;
+  if(key==="runtime")return item.state==="running"?Number(item.docker_created_at_ms):null;
+  if(key==="network")return sumMetrics(item.network_rx_bytes,item.network_tx_bytes);
+  if(key==="block")return sumMetrics(item.block_read_bytes,item.block_write_bytes);
+  return item[key];
+}
+function sumMetrics(...values){return values.every(value=>value!=null)?values.reduce((sum,value)=>sum+Number(value),0):null}
+function sortContainers(containers){
+  const {key,direction}=app.sort;const multiplier=direction==="asc"?1:-1;
+  return containers.slice().sort((left,right)=>{
+    const a=sortValue(left,key),b=sortValue(right,key);const missingA=a==null||Number.isNaN(a),missingB=b==null||Number.isNaN(b);
+    if(missingA||missingB)return missingA===missingB?collator.compare(left.name,right.name):missingA?1:-1;
+    const order=typeof a==="string"?collator.compare(a,b):a-b;
+    return order*multiplier||collator.compare(left.name,right.name);
+  });
+}
+function updateSortHeaders(){
+  document.querySelectorAll("[data-sort-column]").forEach(header=>{const active=header.dataset.sortColumn===app.sort.key;header.setAttribute("aria-sort",active?(app.sort.direction==="asc"?"ascending":"descending"):"none");header.querySelector(".sort-indicator").textContent=active?(app.sort.direction==="asc"?"↑":"↓"):"↕"});
+}
+function setSort(key){app.sort=app.sort.key===key?{key,direction:app.sort.direction==="asc"?"desc":"asc"}:{key,direction:"asc"};updateSortHeaders();renderRows()}
 function fmtRuntime(item){
   if(item.state!=="running")return "—";
   const createdAt=Number(item.docker_created_at_ms);const fallback=Number.isFinite(createdAt)&&createdAt>0?fmtDuration(Date.now()-createdAt):null;
@@ -109,6 +132,7 @@ function drawChart(canvas,points,series){
 }
 
 $("refresh-button").addEventListener("click",refreshDashboard);$("search-input").addEventListener("input",renderRows);$("back-button").addEventListener("click",()=>navigate("/"));window.addEventListener("popstate",route);document.querySelectorAll("[data-nav]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();navigate(link.pathname)}));
+document.querySelectorAll("[data-sort]").forEach(button=>button.addEventListener("click",()=>setSort(button.dataset.sort)));
 $("range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.range=Number(button.dataset.range);refreshDetail()});
 $("log-toggle").addEventListener("click",toggleLogs);$("log-tail").addEventListener("change",()=>connectLogs(true));$("log-reconnect").addEventListener("click",()=>connectLogs(true));$("log-clear").addEventListener("click",()=>clearLogs());$("log-autoscroll").addEventListener("click",event=>{app.logAutoScroll=!app.logAutoScroll;event.currentTarget.classList.toggle("active",app.logAutoScroll);event.currentTarget.textContent=app.logAutoScroll?"自动滚动":"已暂停滚动";if(app.logAutoScroll){const output=$("log-output");output.scrollTop=output.scrollHeight}});
 window.addEventListener("resize",()=>{if(app.detailId)refreshDetail()});route();

@@ -740,7 +740,7 @@ mod tests {
         .unwrap();
         assert!(body.contains("Pulse"));
         assert!(body.contains("id=\"log-output\" class=\"log-output hidden\""));
-        assert!(body.contains("<th>运行时长</th>"));
+        assert!(body.contains("data-sort=\"runtime\">运行时长"));
         assert!(body.contains("href=\"https://github.com/onewesong/pulse\""));
         assert!(body.contains("aria-label=\"查看 Pulse GitHub 仓库\""));
 
