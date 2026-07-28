@@ -28,13 +28,14 @@ pub async fn run_sampler(
     cancel: CancellationToken,
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(config.collector.interval_seconds));
+    let mut cpu_counters = HashMap::new();
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
             _ = ticker.tick() => {
-                if let Err(error) = collect_once(&db, &config, &runtime).await {
+                if let Err(error) = collect_once(&db, &config, &runtime, &mut cpu_counters).await {
                     error!(%error, "容器指标采集失败");
                     let _ = db.set_collector_status(false, Some(&format!("{error:#}"))).await;
                 }
@@ -42,6 +43,17 @@ pub async fn run_sampler(
         }
     }
     debug!("指标采集任务已停止");
+}
+
+#[derive(Clone, Copy)]
+struct CpuCounters {
+    total_usage: u64,
+    system_usage: u64,
+}
+
+struct CollectedObservation {
+    container: ContainerMetadata,
+    stats: Option<ContainerStatsResponse>,
 }
 
 pub async fn run_event_listener(
@@ -118,7 +130,12 @@ pub async fn run_cleanup(db: Database, retention_days: u64, cancel: Cancellation
     }
 }
 
-async fn collect_once(db: &Database, config: &AppConfig, runtime: &ContainerRuntime) -> Result<()> {
+async fn collect_once(
+    db: &Database,
+    config: &AppConfig,
+    runtime: &ContainerRuntime,
+    cpu_counters: &mut HashMap<String, CpuCounters>,
+) -> Result<()> {
     let docker = runtime.client()?;
     docker.ping().await.context("容器运行时 ping 失败")?;
     let containers = docker
@@ -146,16 +163,16 @@ async fn collect_once(db: &Database, config: &AppConfig, runtime: &ContainerRunt
         async move {
             let metadata = metadata_from_summary(&container, now)?;
             if metadata.state != "running" {
-                return Ok::<_, anyhow::Error>(Observation {
+                return Ok::<_, anyhow::Error>(CollectedObservation {
                     container: metadata,
-                    sample: None,
+                    stats: None,
                 });
             }
             let _permit = semaphore.acquire_owned().await?;
             let id = metadata.docker_id.clone();
             let stat = timeout(timeout_duration, read_stats(&docker, &id)).await;
-            let sample = match stat {
-                Ok(Ok(stats)) => Some(sample_from_stats(&id, now, &stats)),
+            let stats = match stat {
+                Ok(Ok(stats)) => Some(stats),
                 Ok(Err(error)) => {
                     warn!(container_id = %id, %error, "读取容器指标失败");
                     None
@@ -165,9 +182,9 @@ async fn collect_once(db: &Database, config: &AppConfig, runtime: &ContainerRunt
                     None
                 }
             };
-            Ok(Observation {
+            Ok(CollectedObservation {
                 container: metadata,
-                sample,
+                stats,
             })
         }
     }))
@@ -183,6 +200,21 @@ async fn collect_once(db: &Database, config: &AppConfig, runtime: &ContainerRunt
     })
     .collect::<Vec<_>>()
     .await;
+
+    let observations = observations
+        .into_iter()
+        .map(|observation| Observation {
+            sample: observation.stats.as_ref().map(|stats| {
+                sample_from_stats_with_counters(
+                    &observation.container.docker_id,
+                    now,
+                    stats,
+                    cpu_counters,
+                )
+            }),
+            container: observation.container,
+        })
+        .collect::<Vec<_>>();
 
     db.write_observations(&observations)
         .await
@@ -264,6 +296,22 @@ pub(crate) fn sample_from_stats(
     }
 }
 
+fn sample_from_stats_with_counters(
+    id: &str,
+    sampled_at_ms: i64,
+    stats: &ContainerStatsResponse,
+    cpu_counters: &mut HashMap<String, CpuCounters>,
+) -> MetricSample {
+    let mut sample = sample_from_stats(id, sampled_at_ms, stats);
+    if sample.cpu_percent.is_none() {
+        sample.cpu_percent = cpu_percent_from_previous(stats, cpu_counters.get(id).copied());
+    }
+    if let Some(counters) = cpu_counters_from_stats(stats) {
+        cpu_counters.insert(id.to_string(), counters);
+    }
+    sample
+}
+
 fn cpu_percent(stats: &ContainerStatsResponse) -> Option<f64> {
     let current = stats.cpu_stats.as_ref()?;
     let previous = stats.precpu_stats.as_ref()?;
@@ -291,6 +339,34 @@ fn cpu_percent(stats: &ContainerStatsResponse) -> Option<f64> {
         })
         .unwrap_or(1);
     Some(cpu_delta as f64 / system_delta as f64 * online_cpus as f64 * 100.0)
+}
+
+fn cpu_percent_from_previous(
+    stats: &ContainerStatsResponse,
+    previous: Option<CpuCounters>,
+) -> Option<f64> {
+    let current = cpu_counters_from_stats(stats)?;
+    let previous = previous?;
+    let cpu_delta = current.total_usage.checked_sub(previous.total_usage)?;
+    let system_delta = current.system_usage.checked_sub(previous.system_usage)?;
+    if system_delta == 0 {
+        return None;
+    }
+    let online_cpus = stats
+        .cpu_stats
+        .as_ref()?
+        .online_cpus
+        .map(u64::from)
+        .unwrap_or(1);
+    Some(cpu_delta as f64 / system_delta as f64 * online_cpus as f64 * 100.0)
+}
+
+fn cpu_counters_from_stats(stats: &ContainerStatsResponse) -> Option<CpuCounters> {
+    let cpu = stats.cpu_stats.as_ref()?;
+    Some(CpuCounters {
+        total_usage: cpu.cpu_usage.as_ref()?.total_usage?,
+        system_usage: cpu.system_cpu_usage?,
+    })
 }
 
 fn memory_values(stats: &ContainerStatsResponse) -> (Option<i64>, Option<i64>, Option<f64>) {
@@ -499,5 +575,40 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(sample_from_stats("id", 1, &stats).cpu_percent, None);
+    }
+
+    #[test]
+    fn uses_previous_collection_when_podman_omits_precpu_system_usage() {
+        let stats = ContainerStatsResponse {
+            cpu_stats: Some(ContainerCpuStats {
+                cpu_usage: Some(ContainerCpuUsage {
+                    total_usage: Some(300),
+                    ..Default::default()
+                }),
+                system_cpu_usage: Some(2_000),
+                online_cpus: Some(2),
+                ..Default::default()
+            }),
+            precpu_stats: Some(ContainerCpuStats {
+                cpu_usage: Some(ContainerCpuUsage {
+                    total_usage: Some(100),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut counters = HashMap::from([(
+            "id".into(),
+            CpuCounters {
+                total_usage: 100,
+                system_usage: 1_000,
+            },
+        )]);
+
+        assert_eq!(
+            sample_from_stats_with_counters("id", 1, &stats, &mut counters).cpu_percent,
+            Some(40.0)
+        );
     }
 }
