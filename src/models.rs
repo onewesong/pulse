@@ -55,6 +55,7 @@ pub struct ContainerSummary {
     pub image: String,
     pub state: String,
     pub status: String,
+    pub docker_created_at_ms: Option<i64>,
     pub first_seen_at_ms: i64,
     pub last_seen_at_ms: i64,
     pub sampled_at_ms: Option<i64>,

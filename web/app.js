@@ -26,12 +26,16 @@ function renderRows(){
 }
 function fmtRuntime(item){
   if(item.state!=="running")return "—";
-  const uptime=item.status.match(/\bup\s+(.+?)(?:\s+\(|$)/i)?.[1]?.trim();if(!uptime)return "运行中";
+  const createdAt=Number(item.docker_created_at_ms);const fallback=Number.isFinite(createdAt)&&createdAt>0?fmtDuration(Date.now()-createdAt):null;
+  const uptime=item.status.match(/\bup\s+(.+?)(?:\s+\(|$)/i)?.[1]?.trim();if(!uptime)return fallback||"运行中";
   const exact=uptime.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?$/i);if(exact){const units={second:"秒",minute:"分钟",hour:"小时",day:"天",week:"周",month:"个月",year:"年"};return `${exact[1]} ${units[exact[2].toLowerCase()]}`}
   if(/^less than a second$/i.test(uptime))return "不足 1 秒";
   if(/^about an? hour$/i.test(uptime))return "约 1 小时";
   if(/^about a minute$/i.test(uptime))return "约 1 分钟";
-  return uptime;
+  return fallback||uptime;
+}
+function fmtDuration(milliseconds){
+  const seconds=Math.max(0,Math.floor(milliseconds/1000));const units=[[31536000,"年"],[2592000,"个月"],[604800,"周"],[86400,"天"],[3600,"小时"],[60,"分钟"],[1,"秒"]];const [size,label]=units.find(([size])=>seconds>=size)||units[units.length-1];return `${Math.floor(seconds/size)} ${label}`;
 }
 
 function navigate(path){history.pushState({},"",path);route()}

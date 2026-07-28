@@ -148,7 +148,7 @@ impl Database {
 
     pub async fn list_containers(&self) -> Result<Vec<ContainerSummary>> {
         let rows = sqlx::query_as::<_, ContainerSummary>(
-            r#"SELECT c.docker_id, c.name, c.image, c.state, c.status,
+            r#"SELECT c.docker_id, c.name, c.image, c.state, c.status, c.docker_created_at_ms,
                 c.first_seen_at_ms, c.last_seen_at_ms,
                 m.sampled_at_ms, m.cpu_percent, m.memory_working_set_bytes,
                 m.memory_limit_bytes, m.memory_percent, m.network_rx_bytes,
@@ -169,7 +169,7 @@ impl Database {
 
     pub async fn get_container(&self, id: &str) -> Result<Option<ContainerSummary>> {
         let row = sqlx::query_as::<_, ContainerSummary>(
-            r#"SELECT c.docker_id, c.name, c.image, c.state, c.status,
+            r#"SELECT c.docker_id, c.name, c.image, c.state, c.status, c.docker_created_at_ms,
                 c.first_seen_at_ms, c.last_seen_at_ms,
                 m.sampled_at_ms, m.cpu_percent, m.memory_working_set_bytes,
                 m.memory_limit_bytes, m.memory_percent, m.network_rx_bytes,
@@ -428,6 +428,10 @@ mod tests {
         assert_eq!(points.len(), 3);
         assert_eq!(points[1].network_rx_bytes_per_second, Some(100.0));
         assert_eq!(points[2].network_rx_bytes_per_second, None);
+        assert_eq!(
+            db.list_containers().await.unwrap()[0].docker_created_at_ms,
+            Some(1)
+        );
     }
 
     #[tokio::test]
