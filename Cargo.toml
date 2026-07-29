@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Lightweight Docker and Podman container metrics collector and dashboard"
 license = "MIT"
