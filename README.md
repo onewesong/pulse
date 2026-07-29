@@ -19,6 +19,14 @@ Pulse 是一个轻量的单机 Docker/Podman 指标采集器。它定时把容�
 
 首版不调用任何 AI 模型；`/api/v1/analysis/context` 会输出带统计摘要、事件和降采样序列的稳定 JSON，后续可以直接交给模型分析。
 
+## 技术栈
+
+- **后端与并发：** Rust 2024、Tokio 异步运行时、Axum HTTP 服务、Clap 命令行配置与 Tracing 结构化日志。
+- **容器运行时：** Bollard 直接调用 Docker Engine API，并兼容 Podman 的 Docker-compatible API；不依赖 `docker` 或 `podman` CLI。
+- **数据层：** SQLite + SQLx，使用 WAL、迁移和批量事务保存容器、指标样本与生命周期事件。
+- **Web 控制台：** Askama 渲染页面，原生 HTML、CSS、JavaScript 和 Canvas 图表；不需要 Node.js、前端构建工具或 CDN。
+- **交付与 CI：** GitHub Actions 在原生 amd64、arm64 Runner 构建 musl 静态二进制，发布 GitHub Release 和多架构 GHCR 镜像。
+
 ## 功能
 
 - 默认每 15 秒采集本机所有 Docker 或 Podman 容器，保存 30 天。

@@ -1,4 +1,4 @@
-const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false,sort:{key:"cpu_percent",direction:"desc"}};
+const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false,sort:{key:"cpu_percent",direction:"desc"},stateFilter:"running"};
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>'"]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
 const fmtPct=value=>value==null?"—":`${value.toFixed(value>=10?1:2)}%`;
@@ -20,9 +20,15 @@ function renderStatus(status){setStatus(status.collector.docker_connected,status
 function setStatus(ok,text){$("status-dot").className=`status-dot ${ok?"ok":"error"}`;$("status-text").textContent=text}
 function renderSummary(){const running=app.containers.filter(item=>item.state==="running");const cpu=running.reduce((sum,item)=>sum+(item.cpu_percent||0),0);const memory=running.reduce((sum,item)=>sum+(item.memory_working_set_bytes||0),0);$("cpu-total").textContent=fmtPct(cpu);$("memory-total").textContent=fmtBytes(memory)}
 function renderRows(){
-  const query=$("search-input").value.trim().toLowerCase();const rows=sortContainers(app.containers.filter(item=>`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query)));
+  syncStateFilter();const query=$("search-input").value.trim().toLowerCase();const rows=sortContainers(app.containers.filter(item=>(!app.stateFilter||item.state===app.stateFilter)&&`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query)));
   $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value" title="${esc(item.status)}">${esc(fmtRuntime(item))}</td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
   document.querySelectorAll("#container-rows tr[data-id]").forEach(row=>row.addEventListener("click",()=>navigate(`/containers/${row.dataset.id}`)));
+}
+function syncStateFilter(){
+  const select=$("state-filter"),states=[...new Set(app.containers.map(item=>item.state).filter(Boolean))].sort(collator.compare);const selected=app.stateFilter;
+  select.innerHTML=["<option value=\"\">全部状态</option>",...states.map(state=>`<option value="${esc(state)}">${esc(state.toUpperCase())}</option>`)].join("");
+  if(!states.includes(selected)&&selected)select.insertAdjacentHTML("beforeend",`<option value="${esc(selected)}">${esc(selected.toUpperCase())}</option>`);
+  select.value=selected;
 }
 const collator=new Intl.Collator("zh-CN",{numeric:true,sensitivity:"base"});
 function sortValue(item,key){
@@ -132,6 +138,7 @@ function drawChart(canvas,points,series){
 }
 
 $("refresh-button").addEventListener("click",refreshDashboard);$("search-input").addEventListener("input",renderRows);$("back-button").addEventListener("click",()=>navigate("/"));window.addEventListener("popstate",route);document.querySelectorAll("[data-nav]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();navigate(link.pathname)}));
+$("state-filter").addEventListener("change",event=>{app.stateFilter=event.currentTarget.value;renderRows()});
 document.querySelectorAll("[data-sort]").forEach(button=>button.addEventListener("click",()=>setSort(button.dataset.sort)));
 $("range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.range=Number(button.dataset.range);refreshDetail()});
 $("log-toggle").addEventListener("click",toggleLogs);$("log-tail").addEventListener("change",()=>connectLogs(true));$("log-reconnect").addEventListener("click",()=>connectLogs(true));$("log-clear").addEventListener("click",()=>clearLogs());$("log-autoscroll").addEventListener("click",event=>{app.logAutoScroll=!app.logAutoScroll;event.currentTarget.classList.toggle("active",app.logAutoScroll);event.currentTarget.textContent=app.logAutoScroll?"自动滚动":"已暂停滚动";if(app.logAutoScroll){const output=$("log-output");output.scrollTop=output.scrollHeight}});
