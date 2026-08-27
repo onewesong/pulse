@@ -5,11 +5,11 @@ services:
     restart: unless-stopped
     labels:
       pulse.ignore: "true"
-    ports:
-      - "127.0.0.1:8080:8080"
+    # 使用宿主机网络命名空间，使系统 TCP 指标代表宿主机总量。
+    network_mode: host
     environment:
       PULSE_DATABASE__PATH: /data/pulse.db
-      PULSE_WEB__LISTEN: 0.0.0.0:8080
+      PULSE_WEB__LISTEN: 127.0.0.1:8080
       PULSE_DOCKER__SOCKET: /var/run/docker.sock
       PULSE_FILTERS__EXCLUDE_LABELS: pulse.ignore=true
     volumes:
@@ -26,4 +26,3 @@ services:
 
 volumes:
   pulse-data:
-

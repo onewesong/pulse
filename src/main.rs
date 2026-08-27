@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use pulse::{
-    collector::{run_cleanup, run_event_listener, run_sampler},
+    collector::{run_cleanup, run_event_listener, run_sampler, run_system_sampler},
     config::{AppConfig, ensure_database_parent},
     db::Database,
     runtime::ContainerRuntime,
@@ -78,6 +78,12 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         config.collector.retention_days,
         cancel.child_token(),
     ));
+    let system_sampler = tokio::spawn(run_system_sampler(
+        db.clone(),
+        config.collector.interval_seconds,
+        config.collector.enabled,
+        cancel.child_token(),
+    ));
 
     let app = router(AppState {
         db,
@@ -99,7 +105,7 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         .with_graceful_shutdown(cancel.clone().cancelled_owned())
         .await;
     cancel.cancel();
-    for task in [sampler, event_listener, cleanup] {
+    for task in [sampler, event_listener, cleanup, system_sampler] {
         if let Err(error) = task.await {
             error!(%error, "后台任务异常退出");
         }

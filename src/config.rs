@@ -36,6 +36,7 @@ pub struct WebConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CollectorConfig {
+    pub enabled: bool,
     pub interval_seconds: u64,
     pub retention_days: u64,
     pub concurrency: usize,
@@ -77,6 +78,7 @@ impl Default for WebConfig {
 impl Default for CollectorConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             interval_seconds: 15,
             retention_days: 30,
             concurrency: 16,
@@ -213,5 +215,10 @@ mod tests {
     #[test]
     fn empty_filters_include_everything() {
         assert!(labels_match(&HashMap::new(), &FilterConfig::default()));
+    }
+
+    #[test]
+    fn collector_is_enabled_by_default() {
+        assert!(CollectorConfig::default().enabled);
     }
 }

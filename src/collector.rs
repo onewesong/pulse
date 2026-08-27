@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, fs, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use bollard::{
@@ -17,7 +17,7 @@ use tracing::{debug, error, info, warn};
 use crate::{
     config::{AppConfig, FilterConfig, labels_match},
     db::Database,
-    models::{ContainerMetadata, MetricSample, NewContainerEvent, Observation},
+    models::{ContainerMetadata, MetricSample, NewContainerEvent, Observation, SystemMetricSample},
     runtime::ContainerRuntime,
 };
 
@@ -35,6 +35,9 @@ pub async fn run_sampler(
             biased;
             _ = cancel.cancelled() => break,
             _ = ticker.tick() => {
+                if !config.collector.enabled {
+                    continue;
+                }
                 if let Err(error) = collect_once(&db, &config, &runtime, &mut cpu_counters).await {
                     error!(%error, "容器指标采集失败");
                     let _ = db.set_collector_status(false, Some(&format!("{error:#}"))).await;
@@ -66,6 +69,12 @@ pub async fn run_event_listener(
     let mut since = chrono::Utc::now().timestamp().to_string();
 
     while !cancel.is_cancelled() {
+        if !config.collector.enabled {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+            }
+        }
         match runtime.client() {
             Ok(docker) => {
                 let event_filters = HashMap::from([("type", vec!["container"])]);
@@ -120,13 +129,213 @@ pub async fn run_cleanup(db: Database, retention_days: u64, cancel: Cancellation
                 let age_ms = (retention_days as i64).saturating_mul(86_400_000);
                 let cutoff = chrono::Utc::now().timestamp_millis().saturating_sub(age_ms);
                 match db.cleanup_before(cutoff).await {
-                    Ok((metrics, events, containers)) => {
-                        info!(metrics, events, containers, "历史数据清理完成");
+                    Ok((metrics, events, containers, system_metrics)) => {
+                        info!(metrics, events, containers, system_metrics, "历史数据清理完成");
                     }
                     Err(error) => warn!(%error, "历史数据清理失败"),
                 }
             }
         }
+    }
+}
+
+pub async fn run_system_sampler(
+    db: Database,
+    interval_seconds: u64,
+    enabled: bool,
+    cancel: CancellationToken,
+) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(interval_seconds));
+    let mut previous_cpu = None;
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = ticker.tick() => {
+                if !enabled {
+                    continue;
+                }
+                match read_system_metric(&mut previous_cpu) {
+                    Ok(sample) => {
+                        if let Err(error) = db.write_system_metric(&sample).await {
+                            warn!(%error, "保存系统连接指标失败");
+                        }
+                    }
+                    Err(error) => warn!(%error, "读取系统连接指标失败"),
+                }
+            }
+        }
+    }
+    debug!("系统指标采集任务已停止");
+}
+
+#[derive(Clone, Copy)]
+struct HostCpuCounters {
+    total: u64,
+    idle: u64,
+}
+
+fn read_system_metric(previous_cpu: &mut Option<HostCpuCounters>) -> Result<SystemMetricSample> {
+    let mut counts = TcpStateCounts::default();
+    read_tcp_table("/proc/net/tcp", &mut counts).context("读取 /proc/net/tcp 失败")?;
+    read_tcp_table("/proc/net/tcp6", &mut counts).context("读取 /proc/net/tcp6 失败")?;
+    let current_cpu = read_proc_stat().context("读取 /proc/stat 失败")?;
+    let cpu_percent = previous_cpu.and_then(|previous| {
+        let total_delta = current_cpu.total.checked_sub(previous.total)?;
+        let idle_delta = current_cpu.idle.checked_sub(previous.idle)?;
+        (total_delta > 0 && idle_delta <= total_delta)
+            .then_some((total_delta - idle_delta) as f64 / total_delta as f64 * 100.0)
+    });
+    *previous_cpu = Some(current_cpu);
+    let (memory_used_bytes, memory_total_bytes, memory_percent) = read_meminfo()?;
+    Ok(counts.into_sample(
+        chrono::Utc::now().timestamp_millis(),
+        cpu_percent,
+        memory_used_bytes,
+        memory_total_bytes,
+        memory_percent,
+    ))
+}
+
+fn read_proc_stat() -> Result<HostCpuCounters> {
+    let content = fs::read_to_string("/proc/stat")?;
+    let line = content
+        .lines()
+        .find(|line| line.starts_with("cpu "))
+        .ok_or_else(|| anyhow!("/proc/stat 缺少 cpu 行"))?;
+    let values: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()?;
+    let total = values.iter().copied().sum();
+    let idle = values.get(3).copied().unwrap_or(0) + values.get(4).copied().unwrap_or(0);
+    Ok(HostCpuCounters { total, idle })
+}
+
+fn read_meminfo() -> Result<(Option<i64>, Option<i64>, Option<f64>)> {
+    let content = fs::read_to_string("/proc/meminfo")?;
+    let mut total_kib = None;
+    let mut available_kib = None;
+    for line in content.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let value = rest
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<i64>().ok());
+        match key {
+            "MemTotal" => total_kib = value,
+            "MemAvailable" => available_kib = value,
+            _ => {}
+        }
+    }
+    let Some(total_kib) = total_kib else {
+        return Ok((None, None, None));
+    };
+    let total = total_kib.saturating_mul(1024);
+    let available = available_kib.unwrap_or(total_kib).clamp(0, total_kib);
+    let used = total_kib.saturating_sub(available).saturating_mul(1024);
+    let percent = if total_kib > 0 {
+        Some(used as f64 / total as f64 * 100.0)
+    } else {
+        None
+    };
+    Ok((Some(used), Some(total), percent))
+}
+
+#[derive(Default)]
+struct TcpStateCounts {
+    total: i64,
+    established: i64,
+    listen: i64,
+    time_wait: i64,
+    syn_sent: i64,
+    syn_recv: i64,
+    fin_wait1: i64,
+    fin_wait2: i64,
+    close: i64,
+    close_wait: i64,
+    last_ack: i64,
+    closing: i64,
+}
+
+impl TcpStateCounts {
+    fn into_sample(
+        self,
+        sampled_at_ms: i64,
+        cpu_percent: Option<f64>,
+        memory_used_bytes: Option<i64>,
+        memory_total_bytes: Option<i64>,
+        memory_percent: Option<f64>,
+    ) -> SystemMetricSample {
+        SystemMetricSample {
+            sampled_at_ms,
+            cpu_percent,
+            memory_used_bytes,
+            memory_total_bytes,
+            memory_percent,
+            tcp_total: self.total,
+            tcp_established: self.established,
+            tcp_listen: self.listen,
+            tcp_time_wait: self.time_wait,
+            tcp_syn_sent: self.syn_sent,
+            tcp_syn_recv: self.syn_recv,
+            tcp_fin_wait1: self.fin_wait1,
+            tcp_fin_wait2: self.fin_wait2,
+            tcp_close: self.close,
+            tcp_close_wait: self.close_wait,
+            tcp_last_ack: self.last_ack,
+            tcp_closing: self.closing,
+        }
+    }
+}
+
+fn read_tcp_table(path: &str, counts: &mut TcpStateCounts) -> Result<()> {
+    let content = fs::read_to_string(path)?;
+    for line in content.lines().skip(1) {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let Some(state) = fields.get(3) else { continue };
+        let Ok(state) = u8::from_str_radix(state, 16) else {
+            continue;
+        };
+        counts.total += 1;
+        match state {
+            0x01 => counts.established += 1,
+            0x02 => counts.syn_sent += 1,
+            0x03 => counts.syn_recv += 1,
+            0x04 => counts.fin_wait1 += 1,
+            0x05 => counts.fin_wait2 += 1,
+            0x06 => counts.time_wait += 1,
+            0x07 => counts.close += 1,
+            0x08 => counts.close_wait += 1,
+            0x09 => counts.last_ack += 1,
+            0x0A => counts.listen += 1,
+            0x0B => counts.closing += 1,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod system_metric_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn parses_tcp_states_and_ignores_invalid_rows() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "  sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode").unwrap();
+        writeln!(file, "   0: 0100007F:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000   0        0 1 1 ffff").unwrap();
+        writeln!(file, "   1: 0100007F:0017 00000000:0000 01 00000000:00000000 00:00000000 00000000   0        0 2 1 ffff").unwrap();
+        writeln!(file, " malformed").unwrap();
+        let mut counts = TcpStateCounts::default();
+        read_tcp_table(file.path().to_str().unwrap(), &mut counts).unwrap();
+        assert_eq!(counts.total, 2);
+        assert_eq!(counts.listen, 1);
+        assert_eq!(counts.established, 1);
     }
 }
 

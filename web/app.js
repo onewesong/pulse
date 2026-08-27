@@ -1,4 +1,4 @@
-const app={containers:[],range:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false,sort:{key:"cpu_percent",direction:"desc"},stateFilter:"running"};
+const app={containers:[],range:3600000,systemRange:3600000,detailId:null,timer:null,logController:null,logLines:0,logAutoScroll:true,logVisible:false,systemMetrics:null,sort:{key:"cpu_percent",direction:"desc"},stateFilter:"running"};
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??"").replace(/[&<>'"]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
 const fmtPct=value=>value==null?"—":`${value.toFixed(value>=10?1:2)}%`;
@@ -13,12 +13,34 @@ async function refreshDashboard(){
   try{
     const [list,status]=await Promise.all([api("/api/v1/containers"),api("/api/v1/system/status")]);
     app.containers=list.containers;renderStatus(status);renderSummary();renderRows();
+    try{const to=Date.now(),system=await api(`/api/v1/system/metrics?from=${to-3600000}&to=${to}`);renderSystemMetrics(system)}catch(error){app.systemMetrics=null;$("tcp-total").textContent="—"}
     $("last-updated").textContent=`最后刷新 ${fmtTime(list.generated_at_ms)}`;
   }catch(error){setStatus(false,error.message);notify(error.message)}
 }
+const fmtCount=value=>value==null?"—":Number(value).toLocaleString("zh-CN");
+function renderSystemMetrics(response){
+  app.systemMetrics=response;
+  const current=response.current;
+  $("cpu-total").textContent=fmtPct(current?.cpu_percent);
+  $("memory-total").textContent=fmtBytes(current?.memory_used_bytes);
+  $("tcp-total").textContent=fmtCount(current?.tcp_total);
+  if(!$('system-page').classList.contains("hidden"))renderSystemCharts(response);
+}
+function renderSystemCharts(response){
+  drawChart($("system-cpu-chart"),response.points,[{key:"cpu_percent",color:"#52e5b5",name:"CPU",format:fmtPct}]);
+  drawChart($("system-memory-chart"),response.points,[
+    {key:"memory_used_bytes",color:"#6aa9ff",name:"已使用",format:fmtBytes},
+    {key:"memory_total_bytes",color:"#44536d",name:"总量",format:fmtBytes},
+  ]);
+  drawChart($("system-tcp-chart"),response.points,[
+    {key:"tcp_total",color:"#52e5b5",name:"总数",format:fmtCount},
+    {key:"tcp_established",color:"#6aa9ff",name:"已建立",format:fmtCount},
+    {key:"tcp_time_wait",color:"#ffbe63",name:"TIME_WAIT",format:fmtCount},
+  ]);
+}
 function renderStatus(status){setStatus(status.collector.docker_connected,status.collector.docker_connected?`采集正常 · ${status.collector_interval_seconds} 秒`:(status.collector.last_error||"容器运行时暂时不可用"));$("running-count").textContent=status.running_containers;$("stopped-count").textContent=status.stopped_containers}
 function setStatus(ok,text){$("status-dot").className=`status-dot ${ok?"ok":"error"}`;$("status-text").textContent=text}
-function renderSummary(){const running=app.containers.filter(item=>item.state==="running");const cpu=running.reduce((sum,item)=>sum+(item.cpu_percent||0),0);const memory=running.reduce((sum,item)=>sum+(item.memory_working_set_bytes||0),0);$("cpu-total").textContent=fmtPct(cpu);$("memory-total").textContent=fmtBytes(memory)}
+function renderSummary(){}
 function renderRows(){
   syncStateFilter();const query=$("search-input").value.trim().toLowerCase();const rows=sortContainers(app.containers.filter(item=>(!app.stateFilter||item.state===app.stateFilter)&&`${item.name} ${item.image} ${item.docker_id}`.toLowerCase().includes(query)));
   $("container-rows").innerHTML=rows.length?rows.map(item=>`<tr data-id="${esc(item.docker_id)}"><td><div class="container-name"><strong>${esc(item.name)}</strong><small>${esc(item.image)} · ${esc(item.docker_id.slice(0,12))}</small></div></td><td><span class="state-pill ${esc(item.state)}">${esc(item.state)}</span></td><td class="metric-value" title="${esc(item.status)}">${esc(fmtRuntime(item))}</td><td class="metric-value">${fmtPct(item.cpu_percent)}</td><td class="metric-value">${fmtBytes(item.memory_working_set_bytes)} <small>${fmtPct(item.memory_percent)}</small></td><td class="metric-value">${fmtBytes(item.network_rx_bytes)} / ${fmtBytes(item.network_tx_bytes)}</td><td class="metric-value">${fmtBytes(item.block_read_bytes)} / ${fmtBytes(item.block_write_bytes)}</td><td class="metric-value">${item.pids??"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">${query?"没有匹配的容器":"尚未采集到容器，请检查运行时连接"}</td></tr>`;
@@ -70,8 +92,14 @@ function fmtDuration(milliseconds){
 function navigate(path){history.pushState({},"",path);route()}
 function route(){
   const match=location.pathname.match(/^\/containers\/([a-f0-9]+)$/i);clearInterval(app.timer);hideLogs();
-  if(match){app.detailId=match[1];$("dashboard-page").classList.add("hidden");$("detail-page").classList.remove("hidden");refreshDetail();app.timer=setInterval(refreshDetail,15000)}
-  else{app.detailId=null;$("detail-page").classList.add("hidden");$("dashboard-page").classList.remove("hidden");refreshDashboard();app.timer=setInterval(refreshDashboard,15000)}
+  $("dashboard-page").classList.add("hidden");$("system-page").classList.add("hidden");$("detail-page").classList.add("hidden");
+  if(match){app.detailId=match[1];$("detail-page").classList.remove("hidden");refreshDetail();app.timer=setInterval(refreshDetail,15000)}
+  else if(location.pathname==="/system"){app.detailId=null;$("system-page").classList.remove("hidden");refreshSystemDashboard();app.timer=setInterval(refreshSystemDashboard,15000)}
+  else{app.detailId=null;$("dashboard-page").classList.remove("hidden");refreshDashboard();app.timer=setInterval(refreshDashboard,15000)}
+}
+async function refreshSystemDashboard(){
+  const to=Date.now(),from=to-app.systemRange;
+  try{const response=await api(`/api/v1/system/metrics?from=${from}&to=${to}`);renderSystemMetrics(response);$("system-latest").innerHTML=[card("CPU",fmtPct(response.current?.cpu_percent),"主机使用率"),card("内存",fmtBytes(response.current?.memory_used_bytes),fmtPct(response.current?.memory_percent)),card("TCP 连接",fmtCount(response.current?.tcp_total),"主机总量")].join("");renderSystemCharts(response)}catch(error){notify(error.message)}
 }
 async function refreshDetail(){
   const to=Date.now(),from=to-app.range,id=app.detailId,params=`from=${from}&to=${to}`;
@@ -139,6 +167,8 @@ function drawChart(canvas,points,series){
 
 $("refresh-button").addEventListener("click",refreshDashboard);$("search-input").addEventListener("input",renderRows);$("back-button").addEventListener("click",()=>navigate("/"));window.addEventListener("popstate",route);document.querySelectorAll("[data-nav]").forEach(link=>link.addEventListener("click",event=>{event.preventDefault();navigate(link.pathname)}));
 $("state-filter").addEventListener("change",event=>{app.stateFilter=event.currentTarget.value;renderRows()});
+["cpu-card","memory-card","tcp-card"].forEach(id=>{$(id).addEventListener("click",()=>navigate("/system"));$(id).addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();navigate("/system")}})});
+$("system-back-button").addEventListener("click",()=>navigate("/"));$("system-range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#system-range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.systemRange=Number(button.dataset.range);refreshSystemDashboard()});
 document.querySelectorAll("[data-sort]").forEach(button=>button.addEventListener("click",()=>setSort(button.dataset.sort)));
 $("range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.range=Number(button.dataset.range);refreshDetail()});
 $("log-toggle").addEventListener("click",toggleLogs);$("log-tail").addEventListener("change",()=>connectLogs(true));$("log-reconnect").addEventListener("click",()=>connectLogs(true));$("log-clear").addEventListener("click",()=>clearLogs());$("log-autoscroll").addEventListener("click",event=>{app.logAutoScroll=!app.logAutoScroll;event.currentTarget.classList.toggle("active",app.logAutoScroll);event.currentTarget.textContent=app.logAutoScroll?"自动滚动":"已暂停滚动";if(app.logAutoScroll){const output=$("log-output");output.scrollTop=output.scrollHeight}});

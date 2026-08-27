@@ -32,6 +32,8 @@ Pulse 是一个轻量的单机 Docker/Podman 指标采集器。它定时把容�
 - 默认每 15 秒采集本机所有 Docker 或 Podman 容器，保存 30 天。
 - 容器列表、当前资源排行以及 1 小时至 30 天趋势。
 - CPU、内存工作集、网络收发速率、块 I/O 速率和 PID。
+- 主机 IPv4/IPv6 TCP 连接总数及状态分布（独立于容器运行时采集），包含历史趋势和 API。
+- 主机 CPU、内存和 TCP 统一历史看板，支持 1 小时、6 小时、24 小时、7 天和 30 天快速切换。
 - 启动、停止、重启、OOM、退出等容器事件。
 - 查看最近 100/500/1000 行日志并实时跟随 stdout、stderr。
 - SQLite WAL、批量事务、自动迁移和每小时历史清理。
@@ -77,6 +79,8 @@ PULSE_DATABASE__PATH=./data/pulse.db \
 
 ```bash
 PULSE_COLLECTOR__INTERVAL_SECONDS=30
+PULSE_COLLECTOR__RETENTION_DAYS=30
+PULSE_COLLECTOR__ENABLED=true
 PULSE_FILTERS__EXCLUDE_LABELS='pulse.ignore=true,team=temporary'
 ```
 
@@ -97,6 +101,8 @@ docker run -d \
   ghcr.io/onewesong/pulse:latest
 ```
 
+上面的 `docker run` 适合隔离网络；若要让系统 TCP 指标代表宿主机总量，请改用 `--network host`（同时移除 `-p`，并将 `PULSE_WEB__LISTEN` 设置为宿主机需要的监听地址）。
+
 也可以直接使用仓库中的 Compose 配置：
 
 ```bash
@@ -104,7 +110,9 @@ docker compose up -d
 docker compose logs -f pulse
 ```
 
-指标数据库保存在 `pulse-data` 数据卷中。容器默认监听 `0.0.0.0:8080`，示例仅将其映射到宿主机 `127.0.0.1:8080`。
+Compose 示例默认使用 `network_mode: host`，这样主机 TCP 连接指标会读取宿主机网络命名空间；Web 服务仍监听宿主机 `127.0.0.1:8080`。如果不希望使用 host network，可移除该配置并自行添加端口映射，此时连接指标只代表 Pulse 所在网络命名空间。
+
+指标数据库保存在 `pulse-data` 数据卷中。Compose 示例仅监听宿主机本地地址；如需远程查看，建议使用 SSH 隧道或带认证的反向代理。
 
 > [!WARNING]
 > 挂载 Docker Socket 即使标记为只读，也仍可能通过 Docker API 控制宿主机，权限通常接近 root。请只运行可信镜像，不要将 Pulse Web 端口直接暴露到公网。
@@ -215,6 +223,7 @@ git push origin v0.1.5
 - `GET /api/v1/containers/{id}/logs?tail=500&follow=true&stdout=true&stderr=true`
 - `GET /api/v1/analysis/context?container_ids=<id1,id2>&from=<毫秒>&to=<毫秒>`
 - `GET /api/v1/system/status`
+- `GET /api/v1/system/metrics?from=<毫秒>&to=<毫秒>&max_points=2000`
 - `GET /health/live` 和 `GET /health/ready`
 
 容器 ID 可以使用无歧义的十六进制前缀。查询范围不能超过配置的保留期，分析接口一次最多接受 10 个容器。日志接口返回 `application/x-ndjson` 流，`tail` 范围为 1 到 5000；日志直接来自当前运行时，因此运行时离线或容器已被删除时不可用。

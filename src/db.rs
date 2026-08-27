@@ -8,7 +8,7 @@ use sqlx::{
 
 use crate::models::{
     CollectorStatus, ContainerEvent, ContainerMetadata, ContainerSummary, MetricPoint,
-    NewContainerEvent, Observation,
+    NewContainerEvent, Observation, SystemMetricPoint, SystemMetricSample,
 };
 
 #[derive(Clone)]
@@ -121,6 +121,102 @@ impl Database {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn write_system_metric(&self, sample: &SystemMetricSample) -> Result<()> {
+        sqlx::query(
+            r#"INSERT INTO system_metric_samples (
+                sampled_at_ms, cpu_percent, memory_used_bytes, memory_total_bytes, memory_percent,
+                tcp_total, tcp_established, tcp_listen, tcp_time_wait,
+                tcp_syn_sent, tcp_syn_recv, tcp_fin_wait1, tcp_fin_wait2, tcp_close,
+                tcp_close_wait, tcp_last_ack, tcp_closing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sampled_at_ms) DO UPDATE SET
+                cpu_percent = excluded.cpu_percent,
+                memory_used_bytes = excluded.memory_used_bytes,
+                memory_total_bytes = excluded.memory_total_bytes,
+                memory_percent = excluded.memory_percent,
+                tcp_total = excluded.tcp_total,
+                tcp_established = excluded.tcp_established,
+                tcp_listen = excluded.tcp_listen,
+                tcp_time_wait = excluded.tcp_time_wait,
+                tcp_syn_sent = excluded.tcp_syn_sent,
+                tcp_syn_recv = excluded.tcp_syn_recv,
+                tcp_fin_wait1 = excluded.tcp_fin_wait1,
+                tcp_fin_wait2 = excluded.tcp_fin_wait2,
+                tcp_close = excluded.tcp_close,
+                tcp_close_wait = excluded.tcp_close_wait,
+                tcp_last_ack = excluded.tcp_last_ack,
+                tcp_closing = excluded.tcp_closing"#,
+        )
+        .bind(sample.sampled_at_ms)
+        .bind(sample.cpu_percent)
+        .bind(sample.memory_used_bytes)
+        .bind(sample.memory_total_bytes)
+        .bind(sample.memory_percent)
+        .bind(sample.tcp_total)
+        .bind(sample.tcp_established)
+        .bind(sample.tcp_listen)
+        .bind(sample.tcp_time_wait)
+        .bind(sample.tcp_syn_sent)
+        .bind(sample.tcp_syn_recv)
+        .bind(sample.tcp_fin_wait1)
+        .bind(sample.tcp_fin_wait2)
+        .bind(sample.tcp_close)
+        .bind(sample.tcp_close_wait)
+        .bind(sample.tcp_last_ack)
+        .bind(sample.tcp_closing)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn system_metrics(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        max_points: usize,
+    ) -> Result<Vec<SystemMetricPoint>> {
+        let range = (to_ms - from_ms).max(1);
+        let bucket_ms = ((range as f64 / max_points.max(1) as f64).ceil() as i64).max(1_000);
+        let rows = sqlx::query_as::<_, SystemMetricPoint>(
+            r#"SELECT
+                (?1 + CAST((sampled_at_ms - ?1) / ?3 AS INTEGER) * ?3) AS sampled_at_ms,
+                AVG(cpu_percent) AS cpu_percent,
+                CAST(AVG(memory_used_bytes) AS INTEGER) AS memory_used_bytes,
+                CAST(AVG(memory_total_bytes) AS INTEGER) AS memory_total_bytes,
+                AVG(memory_percent) AS memory_percent,
+                CAST(AVG(tcp_total) AS INTEGER) AS tcp_total,
+                CAST(AVG(tcp_established) AS INTEGER) AS tcp_established,
+                CAST(AVG(tcp_listen) AS INTEGER) AS tcp_listen,
+                CAST(AVG(tcp_time_wait) AS INTEGER) AS tcp_time_wait,
+                CAST(AVG(tcp_syn_sent) AS INTEGER) AS tcp_syn_sent,
+                CAST(AVG(tcp_syn_recv) AS INTEGER) AS tcp_syn_recv,
+                CAST(AVG(tcp_fin_wait1) AS INTEGER) AS tcp_fin_wait1,
+                CAST(AVG(tcp_fin_wait2) AS INTEGER) AS tcp_fin_wait2,
+                CAST(AVG(tcp_close) AS INTEGER) AS tcp_close,
+                CAST(AVG(tcp_close_wait) AS INTEGER) AS tcp_close_wait,
+                CAST(AVG(tcp_last_ack) AS INTEGER) AS tcp_last_ack,
+                CAST(AVG(tcp_closing) AS INTEGER) AS tcp_closing
+            FROM system_metric_samples
+            WHERE sampled_at_ms BETWEEN ?1 AND ?2
+            GROUP BY CAST((sampled_at_ms - ?1) / ?3 AS INTEGER)
+            ORDER BY sampled_at_ms"#,
+        )
+        .bind(from_ms)
+        .bind(to_ms)
+        .bind(bucket_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn latest_system_metric(&self) -> Result<Option<SystemMetricSample>> {
+        Ok(sqlx::query_as::<_, SystemMetricSample>(
+            "SELECT sampled_at_ms, cpu_percent, memory_used_bytes, memory_total_bytes, memory_percent, tcp_total, tcp_established, tcp_listen, tcp_time_wait, tcp_syn_sent, tcp_syn_recv, tcp_fin_wait1, tcp_fin_wait2, tcp_close, tcp_close_wait, tcp_last_ack, tcp_closing FROM system_metric_samples ORDER BY sampled_at_ms DESC LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub async fn write_event(&self, event: &NewContainerEvent) -> Result<()> {
@@ -286,8 +382,14 @@ impl Database {
         .await?)
     }
 
-    pub async fn cleanup_before(&self, cutoff_ms: i64) -> Result<(u64, u64, u64)> {
+    pub async fn cleanup_before(&self, cutoff_ms: i64) -> Result<(u64, u64, u64, u64)> {
         let mut tx = self.pool.begin().await?;
+        let system_metrics =
+            sqlx::query("DELETE FROM system_metric_samples WHERE sampled_at_ms < ?")
+                .bind(cutoff_ms)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
         let metrics = sqlx::query("DELETE FROM metric_samples WHERE sampled_at_ms < ?")
             .bind(cutoff_ms)
             .execute(&mut *tx)
@@ -305,7 +407,7 @@ impl Database {
                 .await?
                 .rows_affected();
         tx.commit().await?;
-        Ok((metrics, events, containers))
+        Ok((metrics, events, containers, system_metrics))
     }
 }
 
@@ -382,7 +484,7 @@ fn with_rates(rows: Vec<AggregatedMetricRow>) -> Vec<MetricPoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{MetricSample, Observation};
+    use crate::models::{MetricSample, Observation, SystemMetricSample};
     use std::collections::HashMap;
 
     fn observation(at: i64, network: i64) -> Observation {
@@ -435,12 +537,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn writes_and_queries_system_metrics() {
+        let db = Database::connect_memory().await.unwrap();
+        db.write_system_metric(&SystemMetricSample {
+            sampled_at_ms: 1_000,
+            cpu_percent: Some(23.5),
+            memory_used_bytes: Some(512),
+            memory_total_bytes: Some(1024),
+            memory_percent: Some(50.0),
+            tcp_total: 10,
+            tcp_established: 4,
+            tcp_listen: 2,
+            tcp_time_wait: 3,
+            tcp_syn_sent: 0,
+            tcp_syn_recv: 1,
+            tcp_fin_wait1: 0,
+            tcp_fin_wait2: 0,
+            tcp_close: 0,
+            tcp_close_wait: 0,
+            tcp_last_ack: 0,
+            tcp_closing: 0,
+        })
+        .await
+        .unwrap();
+        let points = db.system_metrics(0, 2_000, 2_000).await.unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].tcp_total, 10);
+        assert_eq!(
+            db.latest_system_metric()
+                .await
+                .unwrap()
+                .unwrap()
+                .tcp_established,
+            4
+        );
+    }
+
+    #[tokio::test]
     async fn cleanup_removes_old_history_and_stopped_container() {
         let db = Database::connect_memory().await.unwrap();
         let mut item = observation(1_000, 1);
         item.container.state = "exited".into();
         db.write_observations(&[item]).await.unwrap();
-        let (_, _, containers) = db.cleanup_before(2_000).await.unwrap();
+        let (_, _, containers, _) = db.cleanup_before(2_000).await.unwrap();
         assert_eq!(containers, 1);
         assert!(db.list_containers().await.unwrap().is_empty());
     }

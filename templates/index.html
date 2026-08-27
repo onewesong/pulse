@@ -27,14 +27,29 @@
     <section class="stats-grid">
       <article class="stat-card"><span>运行中</span><strong id="running-count">—</strong><small>容器</small></article>
       <article class="stat-card"><span>已停止</span><strong id="stopped-count">—</strong><small>历史容器</small></article>
-      <article class="stat-card"><span>总 CPU</span><strong id="cpu-total">—</strong><small>当前采样</small></article>
-      <article class="stat-card"><span>总内存</span><strong id="memory-total">—</strong><small>工作集</small></article>
+      <article id="cpu-card" class="stat-card stat-card-action" role="link" tabindex="0" aria-label="查看系统 CPU 历史趋势"><span>主机 CPU</span><strong id="cpu-total">—</strong></article>
+      <article id="memory-card" class="stat-card stat-card-action" role="link" tabindex="0" aria-label="查看系统内存历史趋势"><span>主机内存</span><strong id="memory-total">—</strong></article>
+      <article id="tcp-card" class="stat-card stat-card-action" role="link" tabindex="0" aria-label="查看 TCP 历史趋势"><span>TCP 连接</span><strong id="tcp-total">—</strong></article>
     </section>
     <section class="panel">
       <div class="panel-head"><div><h2>容器</h2><p id="last-updated">等待首轮数据</p></div><div class="table-controls"><label class="state-filter">状态 <select id="state-filter" aria-label="按容器状态筛选"><option value="running">RUNNING</option><option value="">全部状态</option></select></label><label class="search"><span>⌕</span><input id="search-input" type="search" placeholder="搜索名称、镜像或 ID" autocomplete="off"></label></div></div>
       <div class="table-wrap">
         <table><thead><tr><th data-sort-column="name" aria-sort="none"><button class="sort-button" type="button" data-sort="name">容器 <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="state" aria-sort="none"><button class="sort-button" type="button" data-sort="state">状态 <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="runtime" aria-sort="none"><button class="sort-button" type="button" data-sort="runtime">运行时长 <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="cpu_percent" aria-sort="descending"><button class="sort-button" type="button" data-sort="cpu_percent">CPU <span class="sort-indicator" aria-hidden="true">↓</span></button></th><th data-sort-column="memory_working_set_bytes" aria-sort="none"><button class="sort-button" type="button" data-sort="memory_working_set_bytes">内存 <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="network" aria-sort="none"><button class="sort-button" type="button" data-sort="network">网络 I/O <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="block" aria-sort="none"><button class="sort-button" type="button" data-sort="block">块 I/O <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th data-sort-column="pids" aria-sort="none"><button class="sort-button" type="button" data-sort="pids">PID <span class="sort-indicator" aria-hidden="true">↕</span></button></th></tr></thead><tbody id="container-rows"><tr><td colspan="8" class="empty">正在加载容器…</td></tr></tbody></table>
       </div>
+    </section>
+  </main>
+
+  <main id="system-page" class="page hidden">
+    <button id="system-back-button" class="back">← 返回容器总览</button>
+    <section class="detail-hero">
+      <div><p class="eyebrow">HOST OBSERVABILITY</p><h1>系统历史看板</h1><p class="subtitle">主机 CPU、内存和 TCP 连接趋势。</p></div>
+      <div id="system-range-buttons" class="ranges"><button data-range="3600000" class="active">1 小时</button><button data-range="21600000">6 小时</button><button data-range="86400000">24 小时</button><button data-range="604800000">7 天</button><button data-range="2592000000">30 天</button></div>
+    </section>
+    <section class="stats-grid compact" id="system-latest"></section>
+    <section class="chart-grid">
+      <article class="chart-card"><div><h2>CPU</h2><p>主机使用率</p></div><canvas id="system-cpu-chart"></canvas></article>
+      <article class="chart-card"><div><h2>内存</h2><p>已使用与总量</p></div><canvas id="system-memory-chart"></canvas></article>
+      <article class="chart-card"><div><h2>TCP 连接</h2><p>总数与主要状态</p></div><canvas id="system-tcp-chart"></canvas></article>
     </section>
   </main>
 

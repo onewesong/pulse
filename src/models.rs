@@ -103,3 +103,26 @@ pub struct MetricPoint {
     pub block_write_bytes_per_second: Option<f64>,
     pub pids: Option<f64>,
 }
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SystemMetricSample {
+    pub sampled_at_ms: i64,
+    pub cpu_percent: Option<f64>,
+    pub memory_used_bytes: Option<i64>,
+    pub memory_total_bytes: Option<i64>,
+    pub memory_percent: Option<f64>,
+    pub tcp_total: i64,
+    pub tcp_established: i64,
+    pub tcp_listen: i64,
+    pub tcp_time_wait: i64,
+    pub tcp_syn_sent: i64,
+    pub tcp_syn_recv: i64,
+    pub tcp_fin_wait1: i64,
+    pub tcp_fin_wait2: i64,
+    pub tcp_close: i64,
+    pub tcp_close_wait: i64,
+    pub tcp_last_ack: i64,
+    pub tcp_closing: i64,
+}
+
+pub type SystemMetricPoint = SystemMetricSample;

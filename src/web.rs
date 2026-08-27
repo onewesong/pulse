@@ -23,7 +23,7 @@ use tower_http::{
 
 use crate::{
     db::Database,
-    models::{CollectorStatus, ContainerEvent, ContainerSummary, MetricPoint},
+    models::{CollectorStatus, ContainerEvent, ContainerSummary, MetricPoint, SystemMetricPoint},
     runtime::ContainerRuntime,
 };
 
@@ -109,6 +109,14 @@ struct MetricsResponse {
     from_ms: i64,
     to_ms: i64,
     points: Vec<MetricPoint>,
+}
+
+#[derive(Debug, Serialize)]
+struct SystemMetricsResponse {
+    from_ms: i64,
+    to_ms: i64,
+    current: Option<SystemMetricPoint>,
+    points: Vec<SystemMetricPoint>,
 }
 
 #[derive(Debug, Serialize)]
@@ -223,6 +231,7 @@ pub fn router(state: AppState) -> Router {
     let state = Arc::new(state);
     Router::new()
         .route("/", get(index))
+        .route("/system", get(index))
         .route("/containers/{id}", get(index))
         .route("/assets/app.js", get(javascript))
         .route("/assets/style.css", get(stylesheet))
@@ -234,6 +243,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/containers/{id}/logs", get(logs))
         .route("/api/v1/analysis/context", get(analysis_context))
         .route("/api/v1/system/status", get(system_status))
+        .route("/api/v1/system/metrics", get(system_metrics))
         .with_state(state)
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -490,6 +500,29 @@ async fn system_status(
     }))
 }
 
+async fn system_metrics(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RangeQuery>,
+) -> Result<Json<SystemMetricsResponse>, ApiError> {
+    let (from, to, max_points) = validated_range(&state, &query)?;
+    let points = state
+        .db
+        .system_metrics(from, to, max_points)
+        .await
+        .map_err(ApiError::internal)?;
+    let current = state
+        .db
+        .latest_system_metric()
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(SystemMetricsResponse {
+        from_ms: from,
+        to_ms: to,
+        current,
+        points,
+    }))
+}
+
 async fn analysis_context(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AnalysisQuery>,
@@ -742,6 +775,9 @@ mod tests {
         assert!(body.contains("id=\"log-output\" class=\"log-output hidden\""));
         assert!(body.contains("data-sort=\"runtime\">运行时长"));
         assert!(body.contains("id=\"state-filter\""));
+        assert!(body.contains("id=\"system-cpu-chart\""));
+        assert!(body.contains("id=\"tcp-card\""));
+        assert!(body.contains("id=\"system-page\""));
         assert!(body.contains("href=\"https://github.com/onewesong/pulse\""));
         assert!(body.contains("aria-label=\"查看 Pulse GitHub 仓库\""));
 
@@ -758,6 +794,30 @@ mod tests {
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["containers"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn system_metrics_api_returns_empty_history_offline() {
+        let app = test_router().await;
+        let now = now_ms();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/system/metrics?from={}&to={}",
+                        now - 1_000,
+                        now
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json["current"].is_null());
+        assert!(json["points"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
