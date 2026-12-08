@@ -14,6 +14,7 @@ use crate::models::{
 #[derive(Clone)]
 pub struct Database {
     pool: SqlitePool,
+    pub(crate) alert_input: Option<crate::alerts::AlertInput>,
 }
 
 #[derive(Debug, FromRow)]
@@ -60,7 +61,10 @@ impl Database {
             .run(&pool)
             .await
             .context("数据库迁移失败")?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            alert_input: None,
+        })
     }
 
     #[cfg(test)]
@@ -73,7 +77,18 @@ impl Database {
             .connect_with(options)
             .await?;
         sqlx::migrate!().run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            alert_input: None,
+        })
+    }
+
+    pub fn alert_store(&self) -> crate::alerts::AlertStore {
+        crate::alerts::AlertStore(self.pool.clone())
+    }
+
+    pub(crate) fn attach_alerts(&mut self, input: crate::alerts::AlertInput) {
+        self.alert_input = Some(input);
     }
 
     pub async fn ping(&self) -> Result<()> {
@@ -222,7 +237,7 @@ impl Database {
     pub async fn write_event(&self, event: &NewContainerEvent) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         upsert_container(&mut tx, &event.container).await?;
-        sqlx::query(
+        let inserted = sqlx::query(
             r#"INSERT INTO container_events (
                 container_id, event_type, action, occurred_at_ms, exit_code,
                 oom_killed, attributes_json
@@ -237,8 +252,13 @@ impl Database {
         .bind(event.oom_killed)
         .bind(serde_json::to_string(&event.attributes)?)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected()
+            != 0;
         tx.commit().await?;
+        if inserted && let Some(input) = &self.alert_input {
+            input.event(event);
+        }
         Ok(())
     }
 

@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fs, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow};
 use bollard::{
@@ -15,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use crate::{
+    alerts::Tick,
     config::{AppConfig, FilterConfig, labels_match},
     db::Database,
     models::{ContainerMetadata, MetricSample, NewContainerEvent, Observation, SystemMetricSample},
@@ -29,6 +35,7 @@ pub async fn run_sampler(
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(config.collector.interval_seconds));
     let mut cpu_counters = HashMap::new();
+    let mut tick_number = 0;
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -38,9 +45,18 @@ pub async fn run_sampler(
                 if !config.collector.enabled {
                     continue;
                 }
-                if let Err(error) = collect_once(&db, &config, &runtime, &mut cpu_counters).await {
-                    error!(%error, "容器指标采集失败");
-                    let _ = db.set_collector_status(false, Some(&format!("{error:#}"))).await;
+                tick_number += 1;
+                let tick = Tick { number: tick_number, at: Instant::now() };
+                match collect_once(&db, &config, &runtime, &mut cpu_counters).await {
+                    Ok(observations) => {
+                        if let Some(alerts) = &db.alert_input {
+                            alerts.containers(tick, observations);
+                        }
+                    }
+                    Err(error) => {
+                        error!(%error, "容器指标采集失败");
+                        let _ = db.set_collector_status(false, Some(&format!("{error:#}"))).await;
+                    }
                 }
             }
         }
@@ -147,6 +163,7 @@ pub async fn run_system_sampler(
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(interval_seconds));
     let mut previous_cpu = None;
+    let mut tick_number = 0;
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -155,12 +172,17 @@ pub async fn run_system_sampler(
                 if !enabled {
                     continue;
                 }
+                tick_number += 1;
+                let tick = Tick { number: tick_number, at: Instant::now() };
                 match read_system_metric(&mut previous_cpu) {
-                    Ok(sample) => {
-                        if let Err(error) = db.write_system_metric(&sample).await {
-                            warn!(%error, "保存系统连接指标失败");
+                    Ok(sample) => match db.write_system_metric(&sample).await {
+                        Ok(()) => {
+                            if let Some(alerts) = &db.alert_input {
+                                alerts.system(tick, sample);
+                            }
                         }
-                    }
+                        Err(error) => warn!(%error, "保存系统连接指标失败"),
+                    },
                     Err(error) => warn!(%error, "读取系统连接指标失败"),
                 }
             }
@@ -344,7 +366,7 @@ async fn collect_once(
     config: &AppConfig,
     runtime: &ContainerRuntime,
     cpu_counters: &mut HashMap<String, CpuCounters>,
-) -> Result<()> {
+) -> Result<Vec<Observation>> {
     let docker = runtime.client()?;
     docker.ping().await.context("容器运行时 ping 失败")?;
     let containers = docker
@@ -430,7 +452,7 @@ async fn collect_once(
         .context("批量保存采集结果失败")?;
     db.set_collector_status(true, None).await?;
     debug!(containers = observations.len(), "容器指标采集完成");
-    Ok(())
+    Ok(observations)
 }
 
 async fn read_stats(docker: &Docker, id: &str) -> Result<ContainerStatsResponse> {

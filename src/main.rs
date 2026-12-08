@@ -1,13 +1,15 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use pulse::{
+    alert_web::AdminAuth,
+    alerts::{self, WebhookClient},
     collector::{run_cleanup, run_event_listener, run_sampler, run_system_sampler},
     config::{AppConfig, ensure_database_parent},
     db::Database,
     runtime::ContainerRuntime,
-    web::{AppState, router},
+    web::{AppState, router_with_alerts},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
@@ -55,11 +57,19 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let config = Arc::new(AppConfig::load(config_path.as_deref()).context("加载配置失败")?);
     let runtime = ContainerRuntime::new(&config.docker);
     ensure_database_parent(&config.database.path)?;
-    let db = Database::connect(&config.database.path).await?;
+    let mut db = Database::connect(&config.database.path).await?;
     let listener = tokio::net::TcpListener::bind(&config.web.listen)
         .await
         .with_context(|| format!("无法监听 {}", config.web.listen))?;
     let cancel = CancellationToken::new();
+    let auth = AdminAuth::from_env().context("加载告警管理员配置失败")?;
+    let webhook = WebhookClient::new().context("初始化企业微信客户端失败")?;
+    let [evaluator, delivery] = alerts::start(
+        &mut db,
+        Duration::from_secs(config.collector.interval_seconds),
+        webhook.clone(),
+        cancel.child_token(),
+    );
 
     let sampler = tokio::spawn(run_sampler(
         db.clone(),
@@ -85,13 +95,17 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         cancel.child_token(),
     ));
 
-    let app = router(AppState {
-        db,
-        retention_days: config.collector.retention_days,
-        max_points: config.web.max_points,
-        collector_interval_seconds: config.collector.interval_seconds,
-        runtime,
-    });
+    let app = router_with_alerts(
+        AppState {
+            db,
+            retention_days: config.collector.retention_days,
+            max_points: config.web.max_points,
+            collector_interval_seconds: config.collector.interval_seconds,
+            runtime,
+        },
+        auth,
+        webhook,
+    );
 
     info!(listen = %config.web.listen, database = %config.database.path.display(), "Pulse 已启动");
     let shutdown = cancel.clone();
@@ -105,7 +119,14 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         .with_graceful_shutdown(cancel.clone().cancelled_owned())
         .await;
     cancel.cancel();
-    for task in [sampler, event_listener, cleanup, system_sampler] {
+    for task in [
+        sampler,
+        event_listener,
+        cleanup,
+        system_sampler,
+        evaluator,
+        delivery,
+    ] {
         if let Err(error) = task.await {
             error!(%error, "后台任务异常退出");
         }

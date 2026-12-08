@@ -129,7 +129,8 @@ jobs:
           linker_env="CARGO_TARGET_${{ matrix.target }}_LINKER"
           linker_env="${linker_env^^}"
           linker_env="${linker_env//-/_}"
-          export "${linker_env}=musl-gcc"
+          # Rust provides the musl startup objects and static runtime for the final link.
+          export "${linker_env}=cc"
           cargo build --release --locked --target "${{ matrix.target }}"
 
       - name: Verify static binary
@@ -141,6 +142,7 @@ jobs:
             echo "release binary is dynamically linked" >&2
             exit 1
           fi
+          "${binary}" --version
 
       - name: Stage binary
         shell: bash

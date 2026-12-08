@@ -93,6 +93,19 @@ function navigate(path){history.pushState({},"",path);route()}
 function route(){
   const match=location.pathname.match(/^\/containers\/([a-f0-9]+)$/i);clearInterval(app.timer);hideLogs();
   $("dashboard-page").classList.add("hidden");$("system-page").classList.add("hidden");$("detail-page").classList.add("hidden");
+  const alertsActive=location.pathname==="/alerts";
+  $("alerts-page").classList.toggle("hidden",!alertsActive);
+  if(alertsActive){
+    app.detailId=null;
+    $("alerts-nav").setAttribute("aria-current","page");
+    document.title="告警 · Pulse";
+    refreshAlerts();
+    refreshAlertsStatus();
+    app.timer=setInterval(refreshAlertsStatus,15000);
+    return;
+  }
+  $("alerts-nav").removeAttribute("aria-current");
+  closeAlertDialogs();
   if(match){app.detailId=match[1];$("detail-page").classList.remove("hidden");refreshDetail();app.timer=setInterval(refreshDetail,15000)}
   else if(location.pathname==="/system"){app.detailId=null;$("system-page").classList.remove("hidden");refreshSystemDashboard();app.timer=setInterval(refreshSystemDashboard,15000)}
   else{app.detailId=null;$("dashboard-page").classList.remove("hidden");refreshDashboard();app.timer=setInterval(refreshDashboard,15000)}
@@ -172,4 +185,6 @@ $("system-back-button").addEventListener("click",()=>navigate("/"));$("system-ra
 document.querySelectorAll("[data-sort]").forEach(button=>button.addEventListener("click",()=>setSort(button.dataset.sort)));
 $("range-buttons").addEventListener("click",event=>{const button=event.target.closest("button[data-range]");if(!button)return;document.querySelectorAll("#range-buttons button").forEach(item=>item.classList.toggle("active",item===button));app.range=Number(button.dataset.range);refreshDetail()});
 $("log-toggle").addEventListener("click",toggleLogs);$("log-tail").addEventListener("change",()=>connectLogs(true));$("log-reconnect").addEventListener("click",()=>connectLogs(true));$("log-clear").addEventListener("click",()=>clearLogs());$("log-autoscroll").addEventListener("click",event=>{app.logAutoScroll=!app.logAutoScroll;event.currentTarget.classList.toggle("active",app.logAutoScroll);event.currentTarget.textContent=app.logAutoScroll?"自动滚动":"已暂停滚动";if(app.logAutoScroll){const output=$("log-output");output.scrollTop=output.scrollHeight}});
-window.addEventListener("resize",()=>{if(app.detailId)refreshDetail()});route();
+window.addEventListener("resize",()=>{if(app.detailId)refreshDetail()});
+initAlerts();
+route();

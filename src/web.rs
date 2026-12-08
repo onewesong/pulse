@@ -22,6 +22,8 @@ use tower_http::{
 };
 
 use crate::{
+    alert_web::{self, AdminAuth},
+    alerts::WebhookClient,
     db::Database,
     models::{CollectorStatus, ContainerEvent, ContainerSummary, MetricPoint, SystemMetricPoint},
     runtime::ContainerRuntime,
@@ -228,12 +230,23 @@ impl IntoResponse for ApiError {
 }
 
 pub fn router(state: AppState) -> Router {
+    build_router(state, Router::new())
+}
+
+pub fn router_with_alerts(state: AppState, auth: AdminAuth, client: WebhookClient) -> Router {
+    let alerts = alert_web::routes(state.db.alert_store(), auth, client);
+    build_router(state, alerts)
+}
+
+fn build_router(state: AppState, alerts: Router) -> Router {
     let state = Arc::new(state);
     Router::new()
         .route("/", get(index))
         .route("/system", get(index))
+        .route("/alerts", get(index))
         .route("/containers/{id}", get(index))
         .route("/assets/app.js", get(javascript))
+        .route("/assets/alerts.js", get(alert_javascript))
         .route("/assets/style.css", get(stylesheet))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -245,6 +258,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/system/status", get(system_status))
         .route("/api/v1/system/metrics", get(system_metrics))
         .with_state(state)
+        .merge(alerts)
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -273,6 +287,16 @@ async fn javascript() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
         include_str!("../web/app.js"),
+    )
+}
+
+async fn alert_javascript() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../web/alerts.js"),
     )
 }
 

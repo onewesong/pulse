@@ -31,7 +31,7 @@ release: ## 构建优化后的 release 二进制
 
 release-static: ## 使用 musl 构建静态 release 二进制
 	CC_x86_64_unknown_linux_musl=musl-gcc \
-	CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+	CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=cc \
 	$(CARGO) build --release --locked --target $(MUSL_TARGET)
 
 fmt: ## 格式化 Rust 源码

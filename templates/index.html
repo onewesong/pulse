@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Pulse 容器指标与日志控制台">
   <title>Pulse · 容器指标</title>
-  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/style.css?v={{ version }}">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/" data-nav><span class="brand-mark">P</span><span>Pulse</span></a>
+    <a id="alerts-nav" class="topbar-link" href="/alerts" data-nav>告警</a>
     <div class="collector-state"><span id="status-dot" class="status-dot pending"></span><span id="status-text">正在连接采集器…</span></div>
     <div class="build-meta">
       <span class="version">v{{ version }}</span>
@@ -82,7 +83,108 @@
     <section class="panel events-panel"><div class="panel-head"><div><h2>生命周期事件</h2><p>所选时间范围内的容器事件</p></div><a id="analysis-link" class="button secondary" href="#">分析上下文 JSON</a></div><ol id="event-list" class="event-list"><li class="empty">暂无事件</li></ol></section>
   </main>
 
+  <main id="alerts-page" class="page alerts-page hidden">
+    <section class="hero alerts-heading">
+      <div><h1>告警</h1><p class="subtitle">为主机和容器配置规则，将通知发送到企业微信群。</p></div>
+      <div class="alerts-actions">
+        <button id="alert-login" class="button secondary hidden" type="button">管理员登录</button>
+        <button id="alert-logout" class="button secondary hidden" type="button">退出登录</button>
+      </div>
+    </section>
+    <p id="alerts-access" class="alerts-notice" role="status"></p>
+    <section class="panel alerts-panel" aria-label="告警管理">
+      <div class="alerts-toolbar">
+        <div class="alerts-tabs" role="group" aria-label="告警管理视图">
+          <button id="rules-tab" type="button" aria-pressed="true" aria-controls="alert-rules">规则</button>
+          <button id="channels-tab" type="button" aria-pressed="false" aria-controls="alert-channels">通知渠道</button>
+        </div>
+        <button id="alert-add" class="button hidden" type="button">新建规则</button>
+      </div>
+      <div id="alert-rules"></div>
+      <div id="alert-channels" class="hidden"></div>
+    </section>
+
+    <dialog id="alert-login-dialog" class="alert-dialog" aria-labelledby="alert-login-title">
+      <form id="alert-login-form" class="alert-form">
+        <header class="alert-dialog-heading"><h2 id="alert-login-title">管理员登录</h2></header>
+        <label>用户名 <input name="username" required maxlength="256" autocomplete="username"></label>
+        <label>密码 <input name="password" required type="password" autocomplete="current-password"></label>
+        <p class="alert-form-feedback" role="status"></p>
+        <footer class="alerts-actions">
+          <button class="button secondary" type="button" data-alert-close>取消</button>
+          <button class="button" type="submit">登录</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="alert-rule-dialog" class="alert-dialog" aria-labelledby="alert-rule-title">
+      <form id="alert-rule-form" class="alert-form">
+        <header class="alert-dialog-heading"><h2 id="alert-rule-title">新建规则</h2></header>
+        <label>规则名称 <input name="name" required maxlength="80" placeholder="例如 应用 CPU 持续超限"></label>
+        <label>规则类型
+          <select name="type">
+            <option value="metric">指标阈值</option>
+            <option value="event">容器事件</option>
+          </select>
+        </label>
+        <div id="alert-metric-fields" class="alert-form-grid">
+          <label>指标
+            <select name="metric">
+              <option value="host_cpu">主机 CPU</option>
+              <option value="host_memory">主机内存</option>
+              <option value="container_cpu">容器 CPU</option>
+              <option value="container_memory">容器内存</option>
+            </select>
+          </label>
+          <label>超过阈值（%） <input name="threshold" type="number" min="0" max="100" step="any" value="90" required></label>
+          <label>持续时间（秒） <input name="duration" type="number" min="1" max="2592000" step="1" value="300" required></label>
+        </div>
+        <label id="alert-event-field" class="hidden">事件
+          <select name="event">
+            <option value="oom">OOM</option>
+            <option value="non_zero_exit">非零退出</option>
+          </select>
+        </label>
+        <label id="alert-container-field" class="hidden">监控对象
+          <select name="container"><option value="">所有容器</option></select>
+        </label>
+        <div class="alert-channel-field">
+          <label>通知渠道 <select name="channel" required></select></label>
+          <button id="alert-inline-channel" class="button secondary" type="button">新建渠道</button>
+        </div>
+        <label class="alert-check"><input name="enabled" type="checkbox" checked> 启用规则</label>
+        <p class="alert-form-feedback" role="status"></p>
+        <footer class="alerts-actions">
+          <button class="button secondary" type="button" data-alert-close>取消</button>
+          <button class="button" type="submit">保存规则</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="alert-channel-dialog" class="alert-dialog" aria-labelledby="alert-channel-title">
+      <form id="alert-channel-form" class="alert-form">
+        <header class="alert-dialog-heading">
+          <h2 id="alert-channel-title">新建渠道</h2>
+          <p>企业微信群机器人</p>
+        </header>
+        <label>渠道名称 <input name="name" required maxlength="80" placeholder="例如 应用值班群"></label>
+        <label>企业微信 Webhook
+          <input name="webhook" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" aria-describedby="alert-webhook-help">
+        </label>
+        <p id="alert-webhook-help" class="alert-field-note"></p>
+        <label class="alert-check"><input name="enabled" type="checkbox" checked> 启用渠道</label>
+        <p class="alert-form-feedback" role="status"></p>
+        <footer class="alerts-actions">
+          <button id="alert-channel-test" class="button secondary alert-test-button" type="button">发送测试</button>
+          <button class="button secondary" type="button" data-alert-close>取消</button>
+          <button class="button" type="submit">保存渠道</button>
+        </footer>
+      </form>
+    </dialog>
+  </main>
+
   <div id="toast" class="toast hidden" role="alert"></div>
-  <script src="/assets/app.js" defer></script>
+  <script src="/assets/alerts.js" defer></script>
+  <script src="/assets/app.js?v={{ version }}" defer></script>
 </body>
 </html>
